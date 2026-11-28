@@ -41,7 +41,7 @@ pip install -r requirements.txt                              # bleak / cryptogra
 python -m host.cli_client --vectors docs/upstream-cli-vectors.json   # 20/20 上游黄金向量
 python scripts/p0-7-cli.py                                   # 真机 PAIR→HELLO→DATA→断连重连，12/12 PASS
 python scripts/p0-6-wake.py                                  # 熄屏 wake 复测
-python scripts/calibrate.py --quick                          # 鼠标标定
+python scripts/calibrate.py --quick --out /tmp/calibration-check.csv   # 链路自检（不覆盖正式标定）
 
 cd firmware
 pio run                                                      # RAM 12.3% / Flash 50.2%
@@ -49,6 +49,8 @@ pio run -t upload                                            # COM7
 ```
 
 > Windows 两个坑：① CP210x 打开串口**之前**必须设 `s.dtr=False; s.rts=False`，否则板子复位、BLE 断链；② Windows 把 HOGP 设备接管为系统蓝牙鼠标后会只返回缓存的标准服务，先在蓝牙设置里「忘记」该设备，板子重新广播，`bleak` 才能看到 `0011/0012/0013`。详见 `docs/p0-findings.md`。
+>
+> **测试顺序坑**：`p0-7-cli.py` 会硬复位板子，Android HOGP 随之短暂掉线（自动重连有分钟级延迟）。跑 `keys` / `wake` / `calibrate` 前先确认 `adb shell dumpsys input | grep "ESP32 Agent"` 能看到设备。完整回归记录见 `docs/regression-2026-11-28.md`。
 
 ## P0 实测状态（OPPO Find X7 Ultra / PHY110 / ColorOS 16 / Android 16）
 

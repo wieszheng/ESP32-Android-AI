@@ -4,111 +4,107 @@
   "baseline": {
     "wakefulness": "Awake",
     "display": "ON",
-    "lastWakeMs": 8415861,
-    "lastSleepMs": 8408893,
-    "ts": 1795828366.019
+    "lastWakeMs": 13009763,
+    "lastSleepMs": 12908798,
+    "ts": 1795833972.714
   },
   "hid_devices_before": [
     "ESP32 Agent 948C Keyboard",
     "ESP32 Agent 948C Mouse"
   ],
   "reset_reply": null,
-  "diag_before": {
-    "sent": 74,
-    "failed": 0,
-    "maxMs": 0
-  },
+  "diag_before": {},
   "screen_off": {
     "wakefulness": "Dozing",
     "display": "ON",
-    "lastWakeMs": 8415861,
-    "lastSleepMs": 8562925,
-    "ts": 1795828370.776
+    "lastWakeMs": 13009763,
+    "lastSleepMs": 13490347,
+    "ts": 1795833980.347
   },
   "screen_off_ok": true,
   "control_idle": [
     {
       "wakefulness": "Dozing",
       "display": "ON",
-      "lastWakeMs": 8415861,
-      "lastSleepMs": 8562925,
-      "ts": 1795828371.002
+      "lastWakeMs": 13009763,
+      "lastSleepMs": 13490347,
+      "ts": 1795833980.497
     },
     {
       "wakefulness": "Dozing",
       "display": "ON",
-      "lastWakeMs": 8415861,
-      "lastSleepMs": 8562925,
-      "ts": 1795828371.522
+      "lastWakeMs": 13009763,
+      "lastSleepMs": 13490347,
+      "ts": 1795833981.05
     },
     {
       "wakefulness": "Dozing",
       "display": "ON",
-      "lastWakeMs": 8415861,
-      "lastSleepMs": 8562925,
-      "ts": 1795828372.089
+      "lastWakeMs": 13009763,
+      "lastSleepMs": 13490347,
+      "ts": 1795833981.632
+    },
+    {
+      "wakefulness": "Dozing",
+      "display": "ON",
+      "lastWakeMs": 13009763,
+      "lastSleepMs": 13490347,
+      "ts": 1795833982.11
     },
     {
       "wakefulness": "Dozing",
       "display": "OFF",
-      "lastWakeMs": 8415861,
-      "lastSleepMs": 8562925,
-      "ts": 1795828372.646
+      "lastWakeMs": 13009763,
+      "lastSleepMs": 13490347,
+      "ts": 1795833982.72
     },
     {
       "wakefulness": "Dozing",
       "display": "DOZE",
-      "lastWakeMs": 8415861,
-      "lastSleepMs": 8562925,
-      "ts": 1795828373.172
-    },
-    {
-      "wakefulness": "Dozing",
-      "display": "DOZE",
-      "lastWakeMs": 8415861,
-      "lastSleepMs": 8562925,
-      "ts": 1795828373.721
+      "lastWakeMs": 13009763,
+      "lastSleepMs": 13490347,
+      "ts": 1795833983.335
     }
   ],
   "control_getevent": {
     "wakefulness": "Dozing",
     "display": "DOZE_SUSPEND",
-    "lastWakeMs": 8415861,
-    "lastSleepMs": 8562925,
-    "ts": 1795828375.902
+    "lastWakeMs": 13009763,
+    "lastSleepMs": 13490347,
+    "ts": 1795833985.598
   },
   "shot_screen_off": {
     "path": "C:\\Users\\shwezheng\\WorkBuddy\\2026-11-27-23-23-19\\tools\\p0-captures\\p0-6-wake-screen-off.png",
-    "meanLuma": 6.99
+    "meanLuma": 6.84
   },
   "control_after_shot": {
     "wakefulness": "Dozing",
     "display": "DOZE_SUSPEND",
-    "lastWakeMs": 8415861,
-    "lastSleepMs": 8562925,
-    "ts": 1795828376.954
+    "lastWakeMs": 13009763,
+    "lastSleepMs": 13490347,
+    "ts": 1795833986.47
   },
   "control_clean": true,
   "wake_id": 3,
   "wake_reply": "3 ok",
-  "t_cmd": 1795828377.066,
+  "t_cmd": 1795833986.572,
   "timeline": [
     {
       "wakefulness": "Awake",
       "display": "ON",
-      "lastWakeMs": 8569903,
-      "lastSleepMs": 8562925,
-      "ts": 1795828377.301
+      "lastWakeMs": 13497281,
+      "lastSleepMs": 13490347,
+      "ts": 1795833986.784
     }
   ],
   "first_awake": {
     "wakefulness": "Awake",
     "display": "ON",
-    "lastWakeMs": 8569903,
-    "lastSleepMs": 8562925,
-    "ts": 1795828377.301
+    "lastWakeMs": 13497281,
+    "lastSleepMs": 13490347,
+    "ts": 1795833986.784
   },
-  "wake_latency_ms": 235,
+  "wake_latency_ms": 212,
   "getevent_lines": [
     "add device 1: /dev/input/event14",
     "  name:     \"ESP32 Agent 948C Keyboard\"",
@@ -154,9 +150,9 @@
     "/dev/input/event13: EV_SYN       SYN_REPORT           00000000"
   ],
   "diag_after": {
-    "sent": 76,
-    "failed": 0,
-    "maxMs": 0
+    "sent": 961,
+    "failed": 33,
+    "maxMs": 2
   },
   "hid_devices_after": [
     "ESP32 Agent 948C Keyboard",
@@ -164,24 +160,24 @@
   ],
   "shot_after": {
     "path": "C:\\Users\\shwezheng\\WorkBuddy\\2026-11-27-23-23-19\\tools\\p0-captures\\p0-6-wake-after.png",
-    "meanLuma": 80.02
+    "meanLuma": 77.95
   },
   "state_final": {
     "wakefulness": "Awake",
     "display": "ON",
-    "lastWakeMs": 8569903,
-    "lastSleepMs": 8562925,
-    "ts": 1795828380.651
+    "lastWakeMs": 13497281,
+    "lastSleepMs": 13490347,
+    "ts": 1795833991.27
   },
   "board_log": [
-    "cmd[a] 2 diag => ok {\"sent\":74,\"failed\":0,\"maxMs\":0}",
+    "cmd[a] 2 diag => ok {\"sent\":959,\"failed\":33,\"maxMs\":0}",
     "cmd[a] 3 wake => ok",
-    "cmd[a] 4 diag => ok {\"sent\":76,\"failed\":0,\"maxMs\":0}"
+    "cmd[a] 4 diag => ok {\"sent\":961,\"failed\":33,\"maxMs\":2}"
   ],
   "restored_to_awake": false,
-  "sent_delta": 2,
-  "fail_delta": 0,
-  "report_evidence": true,
+  "sent_delta": 961,
+  "fail_delta": 33,
+  "report_evidence": false,
   "verdict": "PASS",
   "why": "Asleep→Awake + Display ON + mLastWakeTime 更新，且对照全程 Asleep"
 }

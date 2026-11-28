@@ -17,21 +17,23 @@
     ],
     "gestures": [
       "KEY_GESTURE_TYPE_ACCESSIBILITY_SHORTCUT_CHORD",
-      "KEY_GESTURE_TYPE_BACK",
-      "KEY_GESTURE_TYPE_CLOSE_ALL_DIALOGS",
-      "KEY_GESTURE_TYPE_RECENT_APPS_SWITCHER",
       "KEY_GESTURE_TYPE_SCREENSHOT_CHORD",
-      "KEY_GESTURE_TYPE_VOLUME_DOWN",
+      "KEY_GESTURE_TYPE_TOGGLE_POWER",
       "KEY_GESTURE_TYPE_VOLUME_UP"
     ],
-    "gestures_new": [],
+    "gestures_new": [
+      "KEY_GESTURE_TYPE_ACCESSIBILITY_SHORTCUT_CHORD",
+      "KEY_GESTURE_TYPE_VOLUME_UP"
+    ],
     "note": "Consumer VOL_UP 0x00E9"
   },
   {
     "case": "voldn",
     "command": "voldn",
-    "id": 1,
-    "reply": [],
+    "id": 2,
+    "reply": [
+      "2 ok"
+    ],
     "before": {
       "streamVolume": 70
     },
@@ -43,9 +45,8 @@
     ],
     "gestures": [
       "KEY_GESTURE_TYPE_ACCESSIBILITY_SHORTCUT_CHORD",
-      "KEY_GESTURE_TYPE_BACK",
-      "KEY_GESTURE_TYPE_RECENT_APPS_SWITCHER",
       "KEY_GESTURE_TYPE_SCREENSHOT_CHORD",
+      "KEY_GESTURE_TYPE_TOGGLE_POWER",
       "KEY_GESTURE_TYPE_VOLUME_DOWN",
       "KEY_GESTURE_TYPE_VOLUME_UP"
     ],
@@ -57,15 +58,15 @@
   {
     "case": "back",
     "command": "back",
-    "id": 2,
+    "id": 3,
     "reply": [
-      "2 ok"
+      "3 ok"
     ],
     "before": {
-      "focus": "com.android.settings/com.oplus.settings.feature.homepage.OplusSettingsHomepageActivity"
+      "focus": "com.oplus.wirelesssettings/com.android.settings.SettingsActivity"
     },
     "after": {
-      "focus": "com.android.launcher/com.android.launcher.Launcher"
+      "focus": "com.android.settings/com.android.settings.Settings"
     },
     "ev_key": [
       "/dev/input/event14: EV_KEY       KEY_BACK             DOWN"
@@ -73,27 +74,28 @@
     "gestures": [
       "KEY_GESTURE_TYPE_ACCESSIBILITY_SHORTCUT_CHORD",
       "KEY_GESTURE_TYPE_BACK",
-      "KEY_GESTURE_TYPE_CLOSE_ALL_DIALOGS",
-      "KEY_GESTURE_TYPE_RECENT_APPS_SWITCHER",
       "KEY_GESTURE_TYPE_SCREENSHOT_CHORD",
+      "KEY_GESTURE_TYPE_TOGGLE_POWER",
       "KEY_GESTURE_TYPE_VOLUME_DOWN",
       "KEY_GESTURE_TYPE_VOLUME_UP"
     ],
-    "gestures_new": [],
+    "gestures_new": [
+      "KEY_GESTURE_TYPE_BACK"
+    ],
     "note": "Consumer AC_BACK 0x0224"
   },
   {
     "case": "key esc",
     "command": "key esc",
-    "id": 2,
+    "id": 4,
     "reply": [
-      "2 ok"
+      "4 ok"
     ],
     "before": {
-      "focus": "com.android.settings/com.oplus.settings.feature.homepage.OplusSettingsHomepageActivity"
+      "focus": "com.android.settings/com.android.settings.Settings"
     },
     "after": {
-      "focus": "com.android.settings/com.oplus.settings.feature.homepage.OplusSettingsHomepageActivity"
+      "focus": "com.android.settings/com.android.settings.Settings"
     },
     "ev_key": [
       "/dev/input/event14: EV_KEY       KEY_ESC              DOWN"
@@ -102,8 +104,8 @@
       "KEY_GESTURE_TYPE_ACCESSIBILITY_SHORTCUT_CHORD",
       "KEY_GESTURE_TYPE_BACK",
       "KEY_GESTURE_TYPE_CLOSE_ALL_DIALOGS",
-      "KEY_GESTURE_TYPE_RECENT_APPS_SWITCHER",
       "KEY_GESTURE_TYPE_SCREENSHOT_CHORD",
+      "KEY_GESTURE_TYPE_TOGGLE_POWER",
       "KEY_GESTURE_TYPE_VOLUME_DOWN",
       "KEY_GESTURE_TYPE_VOLUME_UP"
     ],
@@ -115,12 +117,12 @@
   {
     "case": "recents",
     "command": "recents",
-    "id": 3,
+    "id": 5,
     "reply": [
-      "3 ok"
+      "5 ok"
     ],
     "before": {
-      "focus": "com.android.settings/com.oplus.settings.feature.homepage.OplusSettingsHomepageActivity"
+      "focus": "com.android.settings/com.android.settings.Settings"
     },
     "after": {
       "focus": "com.android.launcher/com.android.launcher.Launcher"
@@ -135,21 +137,27 @@
       "KEY_GESTURE_TYPE_CLOSE_ALL_DIALOGS",
       "KEY_GESTURE_TYPE_RECENT_APPS_SWITCHER",
       "KEY_GESTURE_TYPE_SCREENSHOT_CHORD",
+      "KEY_GESTURE_TYPE_TOGGLE_POWER",
+      "KEY_GESTURE_TYPE_VOLUME_DOWN",
       "KEY_GESTURE_TYPE_VOLUME_UP"
     ],
-    "gestures_new": [],
+    "gestures_new": [
+      "KEY_GESTURE_TYPE_RECENT_APPS_SWITCHER"
+    ],
     "note": "Keyboard Alt+Tab"
   },
   {
     "case": "menu",
     "command": "menu",
-    "id": 3,
-    "reply": [],
+    "id": 6,
+    "reply": [
+      "6 ok"
+    ],
     "before": {
-      "focus": "com.android.settings/com.oplus.settings.feature.homepage.OplusSettingsHomepageActivity"
+      "focus": "com.android.settings/com.android.settings.Settings"
     },
     "after": {
-      "focus": "com.android.settings/com.oplus.settings.feature.homepage.OplusSettingsHomepageActivity"
+      "focus": "com.android.settings/com.android.settings.Settings"
     },
     "ev_key": [
       "/dev/input/event14: EV_KEY       KEY_COMPOSE          DOWN"
@@ -160,6 +168,7 @@
       "KEY_GESTURE_TYPE_CLOSE_ALL_DIALOGS",
       "KEY_GESTURE_TYPE_RECENT_APPS_SWITCHER",
       "KEY_GESTURE_TYPE_SCREENSHOT_CHORD",
+      "KEY_GESTURE_TYPE_TOGGLE_POWER",
       "KEY_GESTURE_TYPE_VOLUME_DOWN",
       "KEY_GESTURE_TYPE_VOLUME_UP"
     ],
@@ -169,10 +178,12 @@
   {
     "case": "homescreen",
     "command": "homescreen",
-    "id": 4,
-    "reply": [],
+    "id": 7,
+    "reply": [
+      "7 ok"
+    ],
     "before": {
-      "focus": "com.android.settings/com.oplus.settings.feature.homepage.OplusSettingsHomepageActivity"
+      "focus": "com.android.settings/com.android.settings.Settings"
     },
     "after": {
       "focus": "com.android.launcher/com.android.launcher.Launcher"
@@ -186,6 +197,7 @@
       "KEY_GESTURE_TYPE_CLOSE_ALL_DIALOGS",
       "KEY_GESTURE_TYPE_RECENT_APPS_SWITCHER",
       "KEY_GESTURE_TYPE_SCREENSHOT_CHORD",
+      "KEY_GESTURE_TYPE_TOGGLE_POWER",
       "KEY_GESTURE_TYPE_VOLUME_DOWN",
       "KEY_GESTURE_TYPE_VOLUME_UP"
     ],

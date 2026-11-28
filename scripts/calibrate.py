@@ -230,6 +230,19 @@ def main():
     finally:
         board.close()
 
+    # 先算结论，再落盘：全程 no cursor 时绝不覆盖既有标定证据
+    lin = [(r["n"], r["dpx"]) for r in rows if r["tag"].startswith("linear-") and r["dpx"] is not None]
+    k, b, r2 = linfit(lin)
+    ks = [r["k"] for r in rows if r["tag"].startswith("linear-") and r["k"] is not None]
+    rep = [r["k"] for r in rows if r["tag"].startswith("repeat-") and r["k"] is not None]
+    if k is None:
+        print("\n=== 结论 ===", flush=True)
+        print("  线性拟合失败：全程 no cursor，没有有效落点。", flush=True)
+        print("  常见原因：Android HOGP 未连接 / 屏幕熄灭 / hoveringPointers 读不到；", flush=True)
+        print("  请确认蓝牙已连接、屏幕点亮后重跑。", flush=True)
+        print("  未覆盖 calibration-results.csv / calibration-summary.json，保留上次有效标定。", flush=True)
+        raise SystemExit(2)
+
     # 落盘 CSV
     cols = ["tag", "dx", "dy", "n", "speed", "x0", "y0", "x1", "y1", "dpx", "k", "error"]
     with open(args.out, "w", newline="", encoding="utf-8") as f:
@@ -238,11 +251,6 @@ def main():
         for r in rows:
             w.writerow(r)
 
-    # 结论
-    lin = [(r["n"], r["dpx"]) for r in rows if r["tag"].startswith("linear-") and r["dpx"] is not None]
-    k, b, r2 = linfit(lin)
-    ks = [r["k"] for r in rows if r["tag"].startswith("linear-") and r["k"] is not None]
-    rep = [r["k"] for r in rows if r["tag"].startswith("repeat-") and r["k"] is not None]
     print("\n=== 结论 ===", flush=True)
     print(f"  线性拟合 (SPEED=10): k = {k:.5f} px/HID单位, b = {b:.3f}px, R2 = {r2:.6f}", flush=True)
     if ks:

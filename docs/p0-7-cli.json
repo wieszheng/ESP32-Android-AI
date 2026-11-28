@@ -1,7 +1,7 @@
 {
-  "timestamp": "2026-11-28T09:51:39+0800",
+  "timestamp": "2026-11-28T10:33:42+0800",
   "port": "COM7",
-  "client_id_prefix": "abd4ed51",
+  "client_id_prefix": "c02de560",
   "vectors": {
     "rc": 0,
     "passed": true,
@@ -70,20 +70,37 @@
     {
       "cmd": "5 result 1",
       "reply": "5 ok 1 ok",
-      "b_ctr": 5,
+      "b_ctr": 6,
       "error": null
     },
     {
       "cmd": "6 status",
       "reply": "6 ok",
-      "b_ctr": 7,
+      "b_ctr": 8,
       "error": null
     }
   ],
   "statuses": [
     {
-      "up": 17610,
+      "up": 21000,
       "heap": 216008,
+      "rst": "power-on",
+      "fw": "0.1.0",
+      "board": "esp32-wroom32e",
+      "hid": 0,
+      "cmd": 5,
+      "err": 0,
+      "rpt": 0,
+      "fail": 0,
+      "maxMs": 0,
+      "mtu": 247,
+      "peers": 1,
+      "cli": 1,
+      "pair": 159
+    },
+    {
+      "up": 21116,
+      "heap": 215880,
       "rst": "power-on",
       "fw": "0.1.0",
       "board": "esp32-wroom32e",
@@ -96,10 +113,10 @@
       "mtu": 247,
       "peers": 1,
       "cli": 1,
-      "pair": 162
+      "pair": 159
     },
     {
-      "up": 18000,
+      "up": 22000,
       "heap": 215880,
       "rst": "power-on",
       "fw": "0.1.0",
@@ -113,10 +130,10 @@
       "mtu": 247,
       "peers": 1,
       "cli": 1,
-      "pair": 162
+      "pair": 158
     },
     {
-      "up": 19000,
+      "up": 23000,
       "heap": 215880,
       "rst": "power-on",
       "fw": "0.1.0",
@@ -130,10 +147,10 @@
       "mtu": 247,
       "peers": 1,
       "cli": 1,
-      "pair": 161
+      "pair": 157
     },
     {
-      "up": 20000,
+      "up": 24000,
       "heap": 215880,
       "rst": "power-on",
       "fw": "0.1.0",
@@ -147,7 +164,7 @@
       "mtu": 247,
       "peers": 1,
       "cli": 1,
-      "pair": 160
+      "pair": 156
     }
   ],
   "reconnect": {
