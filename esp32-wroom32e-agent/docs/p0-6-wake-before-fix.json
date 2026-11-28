@@ -1,0 +1,256 @@
+{
+  "case": "wake",
+  "command": "wake",
+  "baseline": {
+    "wakefulness": "Awake",
+    "display": "ON",
+    "lastWakeMs": 1806348,
+    "lastSleepMs": 1773113,
+    "ts": 1795826621.268
+  },
+  "hid_devices_before": [
+    "ESP32 Agent 948C Keyboard",
+    "ESP32 Agent 948C Mouse"
+  ],
+  "reset_reply": "1 ok",
+  "diag_before": {
+    "sent": 253,
+    "failed": 0,
+    "maxMs": 0
+  },
+  "screen_off": {
+    "wakefulness": "Dozing",
+    "display": "ON",
+    "lastWakeMs": 1806348,
+    "lastSleepMs": 6815552,
+    "ts": 1795826623.076
+  },
+  "screen_off_ok": true,
+  "control_idle": [
+    {
+      "wakefulness": "Dozing",
+      "display": "ON",
+      "lastWakeMs": 1806348,
+      "lastSleepMs": 6815552,
+      "ts": 1795826623.468
+    },
+    {
+      "wakefulness": "Dozing",
+      "display": "ON",
+      "lastWakeMs": 1806348,
+      "lastSleepMs": 6815552,
+      "ts": 1795826624.159
+    },
+    {
+      "wakefulness": "Dozing",
+      "display": "ON",
+      "lastWakeMs": 1806348,
+      "lastSleepMs": 6815552,
+      "ts": 1795826624.798
+    },
+    {
+      "wakefulness": "Dozing",
+      "display": "ON",
+      "lastWakeMs": 1806348,
+      "lastSleepMs": 6815552,
+      "ts": 1795826625.405
+    },
+    {
+      "wakefulness": "Dozing",
+      "display": "DOZE",
+      "lastWakeMs": 1806348,
+      "lastSleepMs": 6815552,
+      "ts": 1795826626.092
+    }
+  ],
+  "control_getevent": {
+    "wakefulness": "Dozing",
+    "display": "DOZE_SUSPEND",
+    "lastWakeMs": 1806348,
+    "lastSleepMs": 6815552,
+    "ts": 1795826628.529
+  },
+  "shot_screen_off": {
+    "path": "C:\\Users\\shwezheng\\WorkBuddy\\2026-11-27-23-23-19\\tools\\p0-captures\\p0-6-wake-screen-off.png",
+    "meanLuma": 7.34
+  },
+  "control_after_shot": {
+    "wakefulness": "Dozing",
+    "display": "DOZE_SUSPEND",
+    "lastWakeMs": 1806348,
+    "lastSleepMs": 6815552,
+    "ts": 1795826630.166
+  },
+  "control_clean": true,
+  "wake_id": 3,
+  "wake_reply": "3 ok",
+  "t_cmd": 1795826630.289,
+  "timeline": [
+    {
+      "wakefulness": "Dozing",
+      "display": "DOZE",
+      "lastWakeMs": 1806348,
+      "lastSleepMs": 6815552,
+      "ts": 1795826630.627
+    },
+    {
+      "wakefulness": "Dozing",
+      "display": "DOZE",
+      "lastWakeMs": 1806348,
+      "lastSleepMs": 6815552,
+      "ts": 1795826631.25
+    },
+    {
+      "wakefulness": "Dozing",
+      "display": "OFF",
+      "lastWakeMs": 1806348,
+      "lastSleepMs": 6815552,
+      "ts": 1795826631.898
+    },
+    {
+      "wakefulness": "Dozing",
+      "display": "OFF",
+      "lastWakeMs": 1806348,
+      "lastSleepMs": 6815552,
+      "ts": 1795826632.503
+    },
+    {
+      "wakefulness": "Dozing",
+      "display": "OFF",
+      "lastWakeMs": 1806348,
+      "lastSleepMs": 6815552,
+      "ts": 1795826633.103
+    },
+    {
+      "wakefulness": "Dozing",
+      "display": "OFF",
+      "lastWakeMs": 1806348,
+      "lastSleepMs": 6815552,
+      "ts": 1795826633.663
+    },
+    {
+      "wakefulness": "Dozing",
+      "display": "OFF",
+      "lastWakeMs": 1806348,
+      "lastSleepMs": 6815552,
+      "ts": 1795826634.276
+    },
+    {
+      "wakefulness": "Dozing",
+      "display": "OFF",
+      "lastWakeMs": 1806348,
+      "lastSleepMs": 6815552,
+      "ts": 1795826634.951
+    },
+    {
+      "wakefulness": "Dozing",
+      "display": "OFF",
+      "lastWakeMs": 1806348,
+      "lastSleepMs": 6815552,
+      "ts": 1795826635.552
+    },
+    {
+      "wakefulness": "Dozing",
+      "display": "OFF",
+      "lastWakeMs": 1806348,
+      "lastSleepMs": 6815552,
+      "ts": 1795826636.176
+    },
+    {
+      "wakefulness": "Dozing",
+      "display": "OFF",
+      "lastWakeMs": 1806348,
+      "lastSleepMs": 6815552,
+      "ts": 1795826636.819
+    },
+    {
+      "wakefulness": "Dozing",
+      "display": "OFF",
+      "lastWakeMs": 1806348,
+      "lastSleepMs": 6815552,
+      "ts": 1795826637.406
+    },
+    {
+      "wakefulness": "Dozing",
+      "display": "OFF",
+      "lastWakeMs": 1806348,
+      "lastSleepMs": 6815552,
+      "ts": 1795826638.146
+    }
+  ],
+  "first_awake": {
+    "wakefulness": "Dozing",
+    "display": "OFF",
+    "lastWakeMs": 1806348,
+    "lastSleepMs": 6815552,
+    "ts": 1795826638.761
+  },
+  "wake_latency_ms": null,
+  "getevent_lines": [
+    "add device 1: /dev/input/event14",
+    "  name:     \"ESP32 Agent 948C Keyboard\"",
+    "add device 2: /dev/input/event13",
+    "  name:     \"ESP32 Agent 948C Mouse\"",
+    "add device 3: /dev/input/event10",
+    "  name:     \"uinput_nav\"",
+    "add device 4: /dev/input/event12",
+    "  name:     \"pineapple-mtp-snd-card Button Jack\"",
+    "add device 5: /dev/input/event11",
+    "  name:     \"pineapple-mtp-snd-card Headset Jack\"",
+    "add device 6: /dev/input/event9",
+    "  name:     \"touchpanel\"",
+    "add device 7: /dev/input/event8",
+    "  name:     \"tof8801\"",
+    "add device 8: /dev/input/event7",
+    "  name:     \"oplus,hall_tri_state_key\"",
+    "add device 9: /dev/input/event6",
+    "  name:     \"hall_m1120_down\"",
+    "add device 10: /dev/input/event5",
+    "  name:     \"qcom-hv-haptics\"",
+    "add device 11: /dev/input/event4",
+    "  name:     \"hall_m1120_up\"",
+    "add device 12: /dev/input/event3",
+    "  name:     \"oplus_fp_input\"",
+    "add device 13: /dev/input/event2",
+    "  name:     \"pmic_resin\"",
+    "add device 14: /dev/input/event1",
+    "  name:     \"pmic_pwrkey\"",
+    "add device 15: /dev/input/event0",
+    "  name:     \"gpio-keys\""
+  ],
+  "getevent_esp32": [
+    "  name:     \"ESP32 Agent 948C Keyboard\"",
+    "  name:     \"ESP32 Agent 948C Mouse\""
+  ],
+  "diag_after": {
+    "sent": 254,
+    "failed": 0,
+    "maxMs": 0
+  },
+  "hid_devices_after": [
+    "ESP32 Agent 948C Keyboard",
+    "ESP32 Agent 948C Mouse"
+  ],
+  "shot_after": {
+    "path": "C:\\Users\\shwezheng\\WorkBuddy\\2026-11-27-23-23-19\\tools\\p0-captures\\p0-6-wake-after.png",
+    "meanLuma": 0.0
+  },
+  "state_final": {
+    "wakefulness": "Dozing",
+    "display": "OFF",
+    "lastWakeMs": 1806348,
+    "lastSleepMs": 6815552,
+    "ts": 1795826640.695
+  },
+  "board_log": [
+    "cmd[a] 1 reset => ok",
+    "cmd[a] 2 diag => ok {\"sent\":253,\"failed\":0,\"maxMs\":0}",
+    "cmd[a] 3 wake => ok",
+    "cmd[a] 4 diag => ok {\"sent\":254,\"failed\":0,\"maxMs\":0}"
+  ],
+  "restored_to_awake": true,
+  "sent_delta": 1,
+  "fail_delta": 0,
+  "verdict": "FAIL",
+  "why": "零位移 mouse report 已发出但屏幕仍 Asleep（报告被内核/框架过滤）"
+}

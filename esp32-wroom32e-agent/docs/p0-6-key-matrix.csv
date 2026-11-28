@@ -1,0 +1,9 @@
+﻿rom,android,command,hid_usage,hid_page,linux_ev_key,linux_scancode,generic_kl,android_gesture,framework_observable,result,notes
+ColorOS 16,16,homescreen,0x0223,Consumer 0x0C,KEY_HOMEPAGE,172,key 172 HOME,HOME,"KeyEvent scanCode=172; mCurrentFocus -> Launcher",PASS,回桌面
+ColorOS 16,16,back,0x0224,Consumer 0x0C,KEY_BACK,158,key 158 BACK,KEY_GESTURE_TYPE_BACK,Settings -> Launcher,PASS,返回上一页
+ColorOS 16,16,recents,Alt+Tab,Keyboard 0x07,KEY_LEFTALT+KEY_TAB,56+15,-,KEY_GESTURE_TYPE_RECENT_APPS_SWITCHER,Overview task cards (screenshot),PASS,"modifierState=2; do NOT judge by mCurrentFocus - Overview belongs to Launcher"
+ColorOS 16,16,volup,0x00E9,Consumer 0x0C,KEY_VOLUMEUP,115,key 115 VOLUME_UP,KEY_GESTURE_TYPE_VOLUME_UP,STREAM_MUSIC streamVolume 60->70,PASS,+10 per tap (Max 160)
+ColorOS 16,16,voldn,0x00EA,Consumer 0x0C,KEY_VOLUMEDOWN,114,key 114 VOLUME_DOWN,KEY_GESTURE_TYPE_VOLUME_DOWN,streamVolume 70->60,PASS,-10 per tap
+ColorOS 16,16,menu,0x65,Keyboard 0x07,KEY_COMPOSE,127,key 127 MENU,none,none,WARN,key delivered but no visible action on Settings homepage
+ColorOS 16,16,"key esc",0x29,Keyboard 0x07,KEY_ESC,111,-,KEY_GESTURE_TYPE_CLOSE_ALL_DIALOGS,no focus change,FAIL_AS_BACK,NOT a back key; closes dialogs only
+ColorOS 16,16,wake,"REL_X +1 then -1 (WAKE_GAP_MS=20, net zero)",Mouse 0x01,"EV_REL REL_X 1 / ffffffff",none,none,none,"mWakefulness Dozing->Awake; Display State ON; mLastWakeTime updated",PASS,"screen-off test PASS in 235ms; all-zero report FAIL (docs/p0-6-wake-before-fix.json); candidates in docs/p0-6-wake-alts.json; volup cannot wake"

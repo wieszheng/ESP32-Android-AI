@@ -1,0 +1,407 @@
+{
+  "initial_volume": 60,
+  "final_volume": 60,
+  "cases": [
+    {
+      "command": "move 1 0",
+      "note": "non-zero REL_X +1 (2 px); pair with -1 => net zero",
+      "id": 3,
+      "reply": "3 ok",
+      "screen_off": {
+        "wakefulness": "Dozing",
+        "display": "ON",
+        "lastWakeMs": 6834050,
+        "lastSleepMs": 6921287,
+        "ts": 1795826729.944
+      },
+      "control_clean": true,
+      "state_before_cmd": {
+        "wakefulness": "Dozing",
+        "display": "DOZE_SUSPEND",
+        "lastWakeMs": 6834050,
+        "lastSleepMs": 6921287,
+        "ts": 1795826732.802
+      },
+      "state_final": {
+        "wakefulness": "Awake",
+        "display": "ON",
+        "lastWakeMs": 6925749,
+        "lastSleepMs": 6921287,
+        "ts": 1795826733.228
+      },
+      "lastWakeMs_before": 6834050,
+      "lastWakeMs_after": 6925749,
+      "woke": true,
+      "stamp_changed": true,
+      "verdict": "PASS",
+      "latency_ms": 426,
+      "ev_lines": [
+        "/dev/input/event13: EV_REL       REL_X                00000001",
+        "/dev/input/event13: EV_SYN       SYN_REPORT           00000000"
+      ],
+      "ev_count": 2,
+      "diag_before": {
+        "sent": 254,
+        "failed": 0,
+        "maxMs": 0
+      },
+      "diag_after": {
+        "sent": 255,
+        "failed": 0,
+        "maxMs": 0
+      }
+    },
+    {
+      "command": "scroll 1 0",
+      "note": "REL_WHEEL +1, relative event, no pointer/navigation",
+      "id": 7,
+      "reply": "7 ok",
+      "screen_off": {
+        "wakefulness": "Dozing",
+        "display": "ON",
+        "lastWakeMs": 6925749,
+        "lastSleepMs": 6931764,
+        "ts": 1795826740.36
+      },
+      "control_clean": true,
+      "state_before_cmd": {
+        "wakefulness": "Dozing",
+        "display": "DOZE_SUSPEND",
+        "lastWakeMs": 6925749,
+        "lastSleepMs": 6931764,
+        "ts": 1795826743.417
+      },
+      "state_final": {
+        "wakefulness": "Awake",
+        "display": "ON",
+        "lastWakeMs": 6936368,
+        "lastSleepMs": 6931764,
+        "ts": 1795826743.9
+      },
+      "lastWakeMs_before": 6925749,
+      "lastWakeMs_after": 6936368,
+      "woke": true,
+      "stamp_changed": true,
+      "verdict": "PASS",
+      "latency_ms": 483,
+      "ev_lines": [
+        "/dev/input/event13: EV_REL       REL_WHEEL            00000001",
+        "/dev/input/event13: EV_REL       REL_WHEEL_HI_RES     00000078",
+        "/dev/input/event13: EV_SYN       SYN_REPORT           00000000"
+      ],
+      "ev_count": 3,
+      "diag_before": {},
+      "diag_after": {
+        "sent": 256,
+        "failed": 0,
+        "maxMs": 0
+      }
+    },
+    {
+      "command": "click",
+      "note": "BTN_LEFT down/up (EV_KEY)",
+      "id": 11,
+      "reply": "11 ok",
+      "screen_off": {
+        "wakefulness": "Dozing",
+        "display": "ON",
+        "lastWakeMs": 6936368,
+        "lastSleepMs": 6938970,
+        "ts": 1795826747.677
+      },
+      "control_clean": true,
+      "state_before_cmd": {
+        "wakefulness": "Dozing",
+        "display": "DOZE_SUSPEND",
+        "lastWakeMs": 6936368,
+        "lastSleepMs": 6938970,
+        "ts": 1795826750.688
+      },
+      "state_final": {
+        "wakefulness": "Awake",
+        "display": "ON",
+        "lastWakeMs": 6943629,
+        "lastSleepMs": 6938970,
+        "ts": 1795826751.307
+      },
+      "lastWakeMs_before": 6936368,
+      "lastWakeMs_after": 6943629,
+      "woke": true,
+      "stamp_changed": true,
+      "verdict": "PASS",
+      "latency_ms": 619,
+      "ev_lines": [
+        "/dev/input/event13: EV_KEY       BTN_MOUSE            DOWN",
+        "/dev/input/event13: EV_SYN       SYN_REPORT           00000000",
+        "/dev/input/event13: EV_KEY       BTN_MOUSE            UP",
+        "/dev/input/event13: EV_SYN       SYN_REPORT           00000000"
+      ],
+      "ev_count": 4,
+      "diag_before": {
+        "sent": 256,
+        "failed": 0,
+        "maxMs": 0
+      },
+      "diag_after": {
+        "sent": 258,
+        "failed": 0,
+        "maxMs": 0
+      }
+    },
+    {
+      "command": "key space",
+      "note": "Keyboard KEY_SPACE (EV_KEY)",
+      "id": 15,
+      "reply": "15 ok",
+      "screen_off": {
+        "wakefulness": "Dozing",
+        "display": "ON",
+        "lastWakeMs": 6943629,
+        "lastSleepMs": 6946249,
+        "ts": 1795826754.892
+      },
+      "control_clean": true,
+      "state_before_cmd": {
+        "wakefulness": "Dozing",
+        "display": "DOZE_SUSPEND",
+        "lastWakeMs": 6943629,
+        "lastSleepMs": 6946249,
+        "ts": 1795826757.888
+      },
+      "state_final": {
+        "wakefulness": "Awake",
+        "display": "ON",
+        "lastWakeMs": 6950830,
+        "lastSleepMs": 6946249,
+        "ts": 1795826758.311
+      },
+      "lastWakeMs_before": 6943629,
+      "lastWakeMs_after": 6950830,
+      "woke": true,
+      "stamp_changed": true,
+      "verdict": "PASS",
+      "latency_ms": 423,
+      "ev_lines": [
+        "/dev/input/event14: EV_KEY       KEY_SPACE            DOWN",
+        "/dev/input/event14: EV_SYN       SYN_REPORT           00000000",
+        "/dev/input/event14: EV_KEY       KEY_SPACE            UP",
+        "/dev/input/event14: EV_SYN       SYN_REPORT           00000000"
+      ],
+      "ev_count": 4,
+      "diag_before": {
+        "sent": 258,
+        "failed": 0,
+        "maxMs": 0
+      },
+      "diag_after": {
+        "sent": 260,
+        "failed": 0,
+        "maxMs": 0
+      }
+    },
+    {
+      "command": "key esc",
+      "note": "Keyboard KEY_ESC (EV_KEY)",
+      "id": 19,
+      "reply": "19 ok",
+      "screen_off": {
+        "wakefulness": "Dozing",
+        "display": "ON",
+        "lastWakeMs": 6950830,
+        "lastSleepMs": 6953342,
+        "ts": 1795826761.952
+      },
+      "control_clean": true,
+      "state_before_cmd": {
+        "wakefulness": "Dozing",
+        "display": "DOZE",
+        "lastWakeMs": 6950830,
+        "lastSleepMs": 6953342,
+        "ts": 1795826764.763
+      },
+      "state_final": {
+        "wakefulness": "Awake",
+        "display": "ON",
+        "lastWakeMs": 6957727,
+        "lastSleepMs": 6953342,
+        "ts": 1795826765.159
+      },
+      "lastWakeMs_before": 6950830,
+      "lastWakeMs_after": 6957727,
+      "woke": true,
+      "stamp_changed": true,
+      "verdict": "PASS",
+      "latency_ms": 396,
+      "ev_lines": [
+        "/dev/input/event14: EV_KEY       KEY_ESC              DOWN",
+        "/dev/input/event14: EV_SYN       SYN_REPORT           00000000",
+        "/dev/input/event14: EV_KEY       KEY_ESC              UP",
+        "/dev/input/event14: EV_SYN       SYN_REPORT           00000000"
+      ],
+      "ev_count": 4,
+      "diag_before": {
+        "sent": 260,
+        "failed": 0,
+        "maxMs": 0
+      },
+      "diag_after": {
+        "sent": 262,
+        "failed": 0,
+        "maxMs": 0
+      }
+    },
+    {
+      "command": "back",
+      "note": "Consumer AC_BACK (EV_KEY KEY_BACK)",
+      "id": 23,
+      "reply": "23 ok",
+      "screen_off": {
+        "wakefulness": "Dozing",
+        "display": "ON",
+        "lastWakeMs": 6957727,
+        "lastSleepMs": 6960134,
+        "ts": 1795826768.726
+      },
+      "control_clean": true,
+      "state_before_cmd": {
+        "wakefulness": "Dozing",
+        "display": "DOZE",
+        "lastWakeMs": 6957727,
+        "lastSleepMs": 6960134,
+        "ts": 1795826771.466
+      },
+      "state_final": {
+        "wakefulness": "Awake",
+        "display": "ON",
+        "lastWakeMs": 6964419,
+        "lastSleepMs": 6960134,
+        "ts": 1795826771.876
+      },
+      "lastWakeMs_before": 6957727,
+      "lastWakeMs_after": 6964419,
+      "woke": true,
+      "stamp_changed": true,
+      "verdict": "PASS",
+      "latency_ms": 410,
+      "ev_lines": [
+        "/dev/input/event14: EV_KEY       KEY_BACK             DOWN",
+        "/dev/input/event14: EV_SYN       SYN_REPORT           00000000",
+        "/dev/input/event14: EV_KEY       KEY_BACK             UP",
+        "/dev/input/event14: EV_SYN       SYN_REPORT           00000000"
+      ],
+      "ev_count": 4,
+      "diag_before": {
+        "sent": 262,
+        "failed": 0,
+        "maxMs": 0
+      },
+      "diag_after": {
+        "sent": 264,
+        "failed": 0,
+        "maxMs": 2
+      }
+    },
+    {
+      "command": "homescreen",
+      "note": "Consumer AC_HOME (EV_KEY KEY_HOMEPAGE)",
+      "id": 27,
+      "reply": "27 ok",
+      "screen_off": {
+        "wakefulness": "Dozing",
+        "display": "ON",
+        "lastWakeMs": 6964419,
+        "lastSleepMs": 6966787,
+        "ts": 1795826775.41
+      },
+      "control_clean": true,
+      "state_before_cmd": {
+        "wakefulness": "Dozing",
+        "display": "DOZE",
+        "lastWakeMs": 6964419,
+        "lastSleepMs": 6966787,
+        "ts": 1795826778.191
+      },
+      "state_final": {
+        "wakefulness": "Awake",
+        "display": "ON",
+        "lastWakeMs": 6971137,
+        "lastSleepMs": 6966787,
+        "ts": 1795826778.681
+      },
+      "lastWakeMs_before": 6964419,
+      "lastWakeMs_after": 6971137,
+      "woke": true,
+      "stamp_changed": true,
+      "verdict": "PASS",
+      "latency_ms": 490,
+      "ev_lines": [
+        "/dev/input/event14: EV_KEY       KEY_HOMEPAGE         DOWN",
+        "/dev/input/event14: EV_SYN       SYN_REPORT           00000000",
+        "/dev/input/event14: EV_KEY       KEY_HOMEPAGE         UP",
+        "/dev/input/event14: EV_SYN       SYN_REPORT           00000000"
+      ],
+      "ev_count": 4,
+      "diag_before": {
+        "sent": 264,
+        "failed": 0,
+        "maxMs": 0
+      },
+      "diag_after": {
+        "sent": 266,
+        "failed": 0,
+        "maxMs": 0
+      }
+    },
+    {
+      "command": "volup",
+      "note": "Consumer VOL_UP - expected NEGATIVE control",
+      "id": 31,
+      "reply": "31 ok",
+      "screen_off": {
+        "wakefulness": "Dozing",
+        "display": "ON",
+        "lastWakeMs": 6971137,
+        "lastSleepMs": 6973674,
+        "ts": 1795826782.259
+      },
+      "control_clean": true,
+      "state_before_cmd": {
+        "wakefulness": "Dozing",
+        "display": "DOZE",
+        "lastWakeMs": 6971137,
+        "lastSleepMs": 6973674,
+        "ts": 1795826785.031
+      },
+      "state_final": {
+        "wakefulness": "Dozing",
+        "display": "OFF",
+        "lastWakeMs": 6971137,
+        "lastSleepMs": 6973674,
+        "ts": 1795826789.76
+      },
+      "lastWakeMs_before": 6971137,
+      "lastWakeMs_after": 6971137,
+      "woke": false,
+      "stamp_changed": false,
+      "verdict": "FAIL",
+      "latency_ms": 4130,
+      "ev_lines": [
+        "/dev/input/event14: EV_KEY       KEY_VOLUMEUP         DOWN",
+        "/dev/input/event14: EV_SYN       SYN_REPORT           00000000",
+        "/dev/input/event14: EV_KEY       KEY_VOLUMEUP         UP",
+        "/dev/input/event14: EV_SYN       SYN_REPORT           00000000"
+      ],
+      "ev_count": 4,
+      "diag_before": {
+        "sent": 266,
+        "failed": 0,
+        "maxMs": 0
+      },
+      "diag_after": {
+        "sent": 268,
+        "failed": 0,
+        "maxMs": 0
+      }
+    }
+  ]
+}

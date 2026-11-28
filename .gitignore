@@ -1,0 +1,35 @@
+# ---------------------------------------------------------------------------
+# Monorepo: esp32-wroom32e-agent (firmware) + esp32-android-agent (desktop)
+# ---------------------------------------------------------------------------
+
+# PlatformIO: downloaded toolchains / framework packages / build caches (~2.8 GB)
+.pio/
+**/.pio/
+
+# Node / TypeScript
+node_modules/
+dist/
+*.tsbuildinfo
+
+# Go daemon build output
+esp32-android-agent/daemon/daemon
+esp32-android-agent/daemon/build/
+esp32-android-agent/firmware/build/
+esp32-android-agent/firmware/hid_bridge/build/
+
+# Downloaded third-party binaries (adb / scrcpy / platform-tools)
+tools/platform-tools/
+tools/platform-tools.zip
+tools/*.zip
+tools/scrcpy/
+
+# WorkBuddy session data (memory, logs) — not project source
+.workbuddy/
+
+# Local artifacts
+*.log
+*.pyc
+__pycache__/
+.DS_Store
+.env
+.env.local
