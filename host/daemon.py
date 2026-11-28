@@ -19,6 +19,7 @@ from . import session as S
 from . import resilience as R
 from . import intents as IT
 from . import calibration_health as CH
+from .observations import ObservationStore
 from .actions import Actions
 from .frame_source import FrameSource
 from .pointer import Pointer
@@ -99,6 +100,27 @@ TOOLS: list[dict] = [
      "inputSchema": _schema({"text": T}, ["text"])},
 ]
 
+# P0-2: tools that change the phone state and therefore must be bound to a
+# fresh screenshot in strict mode. `screenshot` / `device_info` are read-only
+# observers; `calibrate` / `wake` do move or wake the device, so they count.
+INPUT_TOOLS = frozenset({
+    "tap", "longpress", "swipe", "type_text", "paste_text", "press_key",
+    "press_button", "scroll", "path", "circle", "wake", "calibrate",
+})
+
+_OBSERVATION_PROP = {
+    "observation_id": {
+        "type": "string",
+        "description": "Bind this action to the observationId returned by the last screenshot. Rejected if it is unknown, expired (>60 s), already consumed by an earlier input, superseded by a newer screenshot, or if the display resolution changed. External Agents should always pass it.",
+    }
+}
+# `additionalProperties: False` means the optional argument MUST appear in the
+# schema, otherwise a conforming MCP client would strip it. Injecting it here
+# keeps every tool definition in one place.
+for _tool in TOOLS:
+    if _tool["name"] in INPUT_TOOLS:
+        _tool["inputSchema"]["properties"].update(_OBSERVATION_PROP)
+
 # Explicit sets: adding a tool must never silently re-classify another one
 # (the old TOOLS[:11] slice broke as soon as a tool was inserted).
 DEVICE_TOOLS = frozenset({
@@ -159,6 +181,9 @@ def build_request(name: str, args: dict) -> dict:
         req["count"] = args["count"]
     if "aim" in args:
         req["aim"] = args["aim"]
+    # P0-2: keep the binding in history (short id only, no frame data).
+    if "observation_id" in args:
+        req["observationId"] = str(args["observation_id"])
     return req
 
 
@@ -226,6 +251,8 @@ class Runtime:
         self.pointer: Pointer | None = None
         self.actions: Actions | None = None
         self.scrcpy: ScrcpySession | None = None
+        # P0-2: in-memory screenshot -> action binding (no I/O, no firmware).
+        self.observations = ObservationStore()
 
     async def start(self) -> None:
         # ResilientSession wraps the real link and auto-reconnects in a fresh
@@ -253,7 +280,13 @@ class Runtime:
             except Exception as e:
                 _log(f"calibration check skipped: {type(e).__name__}: {e}")
 
-    async def call(self, name: str, args: dict) -> dict:
+    async def call(self, name: str, args: dict, *, internal: bool = False) -> dict:
+        """Dispatch one MCP tool.
+
+        `internal=True` is used by `intent_run` replay: a saved recipe is an
+        explicit batch, not a blind action on a stale frame, so it does not
+        have to carry an observation_id (the caller already reviewed it).
+        """
         args = args or {}
         if name == "link_status":
             return {"status": "ok", "data": self._link_status()}
@@ -265,9 +298,22 @@ class Runtime:
             return {"status": "ok", "data": _local_call(name, args)}
         assert self.actions is not None
         a = self.actions
+        # P0-2: validate the binding BEFORE any HID report can leave the host.
+        # A failed action does not consume the observation (the except path
+        # skips the consume below), so the agent may retry the same frame.
+        obs_id = args.get("observation_id")
+        binding = name in INPUT_TOOLS and not internal
+        if binding:
+            wh = self._current_resolution()
+            self.observations.validate(obs_id, *(wh or (None, None)))
         try:
             if name == "screenshot":
                 data = await a.screenshot(args.get("wait", True))
+                obs = self.observations.issue(
+                    data["width"], data["height"], data.get("source", "screencap"))
+                data.update({"observationId": obs.id, "frameTime": obs.frame_time,
+                             "observationTtlSeconds": self.observations.ttl_s,
+                             "observationStrict": self.observations.strict})
             elif name == "tap":
                 data = await a.tap(args["x"], args["y"], args.get("count", 1), args.get("aim", False))
             elif name == "longpress":
@@ -303,8 +349,23 @@ class Runtime:
         except KeyError as e:
             raise S.CommandError(f"{name}: missing argument {e}")
         resp = {"status": "ok", "data": data}
+        if binding:
+            self.observations.consume(obs_id, f"{name} applied")
         self._record(build_request(name, args), resp)
         return resp
+
+    def _current_resolution(self) -> tuple[int, int] | None:
+        """Video-source size for the resolution-change guard. Reads only the
+        in-memory scrcpy status -- a per-action `screencap` would cost ~500 ms.
+        """
+        if self.scrcpy is None:
+            return None
+        st = self.scrcpy.status()
+        for key in ("sourceResolution", "resolution"):
+            value = st.get(key)
+            if isinstance(value, (list, tuple)) and len(value) == 2:
+                return int(value[0]), int(value[1])
+        return None
 
     def _link_status(self) -> dict:
         sess = self.session
@@ -345,7 +406,7 @@ class Runtime:
                 entry["result"] = {"waited_ms": pargs.get("ms", 300)}
             else:
                 try:
-                    resp = await self.call(tool, pargs)
+                    resp = await self.call(tool, pargs, internal=True)
                     entry["result"] = resp.get("data")
                     if resp.get("status") != "ok":
                         raise S.CommandError(str(resp.get("error", "tool failed")))

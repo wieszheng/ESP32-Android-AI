@@ -21,7 +21,19 @@ Version numbers track `host/config.py::SERVER_VERSION` / `pyproject.toml`.
   `scripts/doctor.py` (one-shot read-only diagnosis of adb, HID Mouse+Keyboard,
   HOGP bond, resolution, wakefulness, pair keys; opt-in CP210x serial and BLE
   scan probes, never injects input).
-- _(pending: P0-2 observation contract, P0-3 device_status / stop)_
+- **P0-2 observation contract**: `host/observations.py` binds every input
+  action to the exact screenshot it was decided on. `screenshot` now returns
+  `observationId` / `frameTime` / `observationTtlSeconds` /
+  `observationStrict`; all 12 input tools accept an optional `observation_id`
+  and reject unknown, expired (>60 s), consumed, superseded or
+  resolution-changed observations BEFORE any BLE HID report is sent. A
+  successful action consumes the observation (forcing observe -> one action ->
+  observe); a failed action does not. Strict mode is opt-in
+  (`ANDROID_AGENT_OBSERVATION_STRICT=1`) so the 26 tools, `intent_run` replay
+  and all existing smoke scripts stay compatible by default. `build_request`
+  records the id in history. Offline guard: `scripts/p0-observation-probe.py`
+  (38/38), added to the pytest adapter.
+- _(pending: P0-3 device_status / stop)_
 
 ## [0.2.0] - 2026-11-29
 

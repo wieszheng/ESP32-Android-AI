@@ -28,6 +28,12 @@
 > 只存在于 App 层，host 侧 `strokes.py` 把它们离散成 `press` + N 条原子 `move`
 > + `release`。离线守卫 `scripts/g-probe.py`（130/130），真机 smoke
 > `scripts/g-stroke-smoke.py --transport ble`（29/29）。
+>
+> **P0-2 更新（2026-11-29）**：工具数仍为 **26**。`screenshot` 的 `data` 多
+> 4 个字段（`observationId` / `frameTime` / `observationTtlSeconds` /
+> `observationStrict`），12 个输入类工具的 schema 多一个可选
+> `observation_id`。契约细节见下文「Observation 契约」；离线守卫
+> `scripts/p0-observation-probe.py`（38/38）。
 
 ## 传输
 
@@ -55,6 +61,7 @@ Go 侧需改造 `internal/daemon/server.go` 的 `net.Listen("unix", path)`，增
 | `r` | number? | `circle` 像素半径 |
 | `strokePoints` | number? | `path` 的点数（history 只记数量，不整条落盘） |
 | `step` / `segments` | number? | 笔画的 HID step / 圆采样段数 |
+| `observationId` | string? | `build_request` 把动作的 `observation_id` 记入 history（只记 id，不记帧数据）；见 P0-2 |
 
 ## Response（Go `daemon.Response`）
 
@@ -67,7 +74,9 @@ Go 侧需改造 `internal/daemon/server.go` 的 `net.Listen("unix", path)`，增
 
 ```json
 {"format":"png","data":"<base64, 无 data: 前缀>","width":1080,"height":2376,
- "meanLuma":77.9,"screenOff":false,"mock":false,"source":"scrcpy"}
+ "meanLuma":77.9,"screenOff":false,"mock":false,"source":"scrcpy",
+ "observationId":"obs-0001-1a2b3c4d","frameTime":"2026-11-29T06:50:12.345",
+ "observationTtlSeconds":60.0,"observationStrict":false}
 ```
 
 `source` 为 `scrcpy`（低延迟最新帧）/ `screencap`（回退，单帧 `adb exec-out screencap -p`）/ `mock`（离线）。
@@ -110,6 +119,36 @@ MCP `tools/call(screenshot)` 会把它转成 `{type:"image", data, mimeType}` + 
 - 无 `id` 的通知（如 `notifications/initialized`）不回复。
 - 请求按到达顺序串行处理，保证「截图一定跟在它前面的 tap 之后」。
 - `tools/call` 的错误以 `result.isError = true` 返回，不用 JSON-RPC error。
+
+## Observation 契约（P0-2，2026-11-29）
+
+参考 `shenlan-ai/esp32-android-agent`：截图与动作必须绑定，避免「拿旧截图点错
+位置」。`screenshot` 返回的 `observationId` 是 `host/observations.py` 签发的
+一次性令牌，同时携带 `frameTime`（墙钟 ISO）、`observationTtlSeconds`
+（默认 60）与 `observationStrict`。
+
+**输入类工具**（`tap` / `longpress` / `swipe` / `type_text` / `paste_text` /
+`press_key` / `press_button` / `scroll` / `path` / `circle` / `wake` /
+`calibrate`）可带 `observation_id`。校验发生在**任何 BLE HID 报告发出之前**：
+`screenshot` / `device_info` 是只读观察者，不需要绑定。
+
+| 拒绝原因 | 判据 |
+|---|---|
+| `unknown` | id 从未签发、已被有界存储淘汰，或来自另一个 daemon |
+| `expired` | 距签发超过 60 s（`ANDROID_AGENT_OBSERVATION_TTL`） |
+| `consumed` | 上一次**成功**的输入已经消费该观察 |
+| `superseded` | 之后又拍了一张新截图 |
+| `resolution changed` | 视频源分辨率与截图时不同（读 `scrcpy.status()` 的内存值，不额外抓帧） |
+| `strict mode` | `ANDROID_AGENT_OBSERVATION_STRICT=1` 时动作未带 id |
+
+成功后观察立即失效，强制「截图 → 一个动作 → 新截图验证」；**动作失败不消费**，
+可用同一 id 重试。默认宽松模式（不传 id 与旧版完全一致，26 工具 / `intent_run`
+回放 / 全部真机 smoke 不受影响），但外部 Agent 应主动传 id；`device_status`
+会报告当前模式。`intent_run` 是显式批量编排，内部步骤跳过绑定校验。
+
+实现：`host/observations.py`（纯状态与纯决策，可注入 `now` 做离线断言）、
+`host/daemon.py::Runtime.call()`。离线守卫 `scripts/p0-observation-probe.py`
+（38/38，含严格模式与 intent 回放兼容性）。
 
 ## 配置文件
 

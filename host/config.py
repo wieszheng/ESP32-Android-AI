@@ -121,6 +121,17 @@ MAX_INTENT_REPLAY_STEPS = 30   # how many steps one intent_run may execute
 INTENT_UNIT = 1000             # intent step coordinates are 0-1000 screen units
 LINK_KEEPALIVE_S = 5.0         # idle ping inside the BLE worker
 
+# --- P0-2: screenshot -> action observation binding -------------------------
+# An observation (see host/observations.py) expires after 60 s, is superseded
+# by a newer screenshot, and is consumed by a successful input. The reference
+# project forces this contract; we keep strict mode OPT-IN so the existing 26
+# tools / intent replay / smoke scripts stay compatible by default. External
+# Agents should pass observation_id anyway (device_status advertises the mode).
+OBSERVATION_TTL_S = float(os.environ.get("ANDROID_AGENT_OBSERVATION_TTL", "60"))
+OBSERVATION_STRICT = os.environ.get(
+    "ANDROID_AGENT_OBSERVATION_STRICT", "0").strip().lower() in (
+        "1", "true", "yes", "on")
+
 # --- scrcpy low-latency video + Unicode clipboard (P1 batch 2) --------------
 # scrcpy-server v3.3.1 with raw_stream=true emits a bare Annex-B H.264
 # elementary stream over `adb forward`; ffmpeg decodes it and we keep only the

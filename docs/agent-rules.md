@@ -14,9 +14,9 @@ Every command returns JSON. There are 26 MCP tools:
 
 ## The loop
 
-1. `screenshot` — returns the image. It waits until the screen settled after the last action, so it never shows a stale frame. **If the image is black / AOD-only, the screen is off: call `wake` first, wait ~300 ms, then screenshot again.**
+1. `screenshot` — returns the image **and an `observationId`** (plus frame time / TTL). It waits until the screen settled after the last action, so it never shows a stale frame. **If the image is black / AOD-only, the screen is off: call `wake` first, wait ~300 ms, then screenshot again.**
 2. Decide **one** action from what you see.
-3. Act. Coordinates are **pixels of that image**:
+3. Act with `observation_id: <the last observationId>`. The daemon checks the binding **before any HID report leaves the host** and refuses an id that is unknown, older than 60 s, already consumed by a previous input, superseded by a newer screenshot, or taken at a different display resolution. A successful action consumes it, forcing a fresh screenshot before the next one; a failed action does not (retry with the same id is safe). Strict mode (`ANDROID_AGENT_OBSERVATION_STRICT=1`) makes the id mandatory; lenient mode keeps no-id calls working for compatibility, but you should still pass it. Coordinates are **pixels of that image**:
    - `tap x y` (add `aim: true` for small targets after a miss; `count: 2` double-taps)
    - `longpress x y duration_ms 1500`
    - `swipe x1 y1 x2 y2` (scroll a list: swipe up from lower to upper middle)
@@ -57,6 +57,7 @@ If a tap returns `changed: false` or a `landed` coordinate that differs from the
 - `command NOT replayed -- retry` — the BLE link dropped mid-command. The daemon already started a fresh worker, but deliberately did **not** resend the command (it cannot know whether the board executed it, and a blind replay could double-tap). Take a fresh `screenshot` before deciding to retry.
 - `video not live` — check `video_status`, `adb devices`, USB debugging, and that `scrcpy-server-v3.3.1` is on the device. `screenshot` automatically falls back to `adb exec-out screencap -p` when no fresh decoded frame exists.
 - `pointer drift` — call `calibrate`, then re-aim.
+- `observation ... is consumed / superseded / expired / unknown / resolution changed` — the frame you acted on is no longer valid. Take a **new** `screenshot`, re-read the screen, then act with its fresh `observationId`. Do not reuse an id from an earlier turn.
 
 ## Limits
 
