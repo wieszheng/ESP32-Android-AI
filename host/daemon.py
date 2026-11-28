@@ -571,14 +571,31 @@ class MCPServer:
                 "error": {"code": -32601, "message": f"method not found: {method}"}}
 
 
+def _write_utf8(stream, text: str) -> None:
+    """MCP stdio is a UTF-8 byte stream, independent of the OS locale.
+
+    GitHub Actions Windows runners default to cp1252. Writing a
+    json.dumps(..., ensure_ascii=False) string directly with sys.stdout.write()
+    raises UnicodeEncodeError as soon as a reply contains Chinese text (e.g.
+    the E8 calibration hints in device_info), which kills the whole stdio
+    round trip. Encoding to bytes keeps the wire format deterministic.
+    """
+    buf = getattr(stream, "buffer", None)
+    if buf is not None:
+        buf.write(text.encode("utf-8"))
+        buf.flush()
+    else:
+        stream.write(text)
+        stream.flush()
+
+
 def _emit(obj: dict) -> None:
-    sys.stdout.write(json.dumps(obj, ensure_ascii=False, separators=(",", ":")) + "\n")
-    sys.stdout.flush()
+    _write_utf8(sys.stdout,
+                json.dumps(obj, ensure_ascii=False, separators=(",", ":")) + "\n")
 
 
 def _log(msg: str) -> None:
-    sys.stderr.write(f"[androidagent] {msg}\n")
-    sys.stderr.flush()
+    _write_utf8(sys.stderr, f"[androidagent] {msg}\n")
 
 
 async def _amain() -> None:

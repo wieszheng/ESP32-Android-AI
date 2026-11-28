@@ -69,3 +69,23 @@ def test_py_compile_all_python_sources() -> None:
     r = subprocess.run([sys.executable, "-m", "py_compile", *files],
                        cwd=str(ROOT), capture_output=True, text=True, timeout=120)
     assert r.returncode == 0, (r.stdout or "") + (r.stderr or "")
+
+
+def test_stdio_is_utf8_under_non_utf8_locale() -> None:
+    """Regression guard for cp1252 Windows CI runners.
+
+    The daemon must emit UTF-8 bytes regardless of the process locale. A plain
+    sys.stdout.write() of Chinese JSON (device_info calibration hints) used to
+    raise UnicodeEncodeError and take the whole MCP stdio round trip down.
+    Pin the hostile encoding explicitly so this is covered on every OS.
+    """
+    env = os.environ.copy()
+    env["ANDROID_AGENT_TRANSPORT"] = "mock"
+    env["ANDROID_AGENT_HOME"] = tempfile.mkdtemp(prefix="androidagent-cp1252-")
+    env["PYTHONPATH"] = str(ROOT) + os.pathsep + env.get("PYTHONPATH", "")
+    env["PYTHONIOENCODING"] = "cp1252"
+    r = subprocess.run([sys.executable, str(ROOT / "scripts" / "p1-probe.py")],
+                       cwd=str(ROOT), env=env, capture_output=True, text=True,
+                       encoding="utf-8", errors="replace", timeout=300)
+    assert r.returncode == 0, (r.stdout or "")[-1200:] + (r.stderr or "")[-800:]
+    assert "FAIL" not in (r.stdout or "")

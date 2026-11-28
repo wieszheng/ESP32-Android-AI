@@ -59,13 +59,25 @@ Version numbers track `host/config.py::SERVER_VERSION` / `pyproject.toml`.
   refused), so e6 / g-stroke smoke was not re-run; E9 GATT discovery hit the
   known WinRT timeout and produced its Chinese advice.
 
+### Fixed
+
+- **MCP stdio is now explicitly UTF-8**: `host/daemon.py` writes encoded bytes
+  instead of relying on the process locale. GitHub Actions Windows runners use
+  cp1252, so a `json.dumps(..., ensure_ascii=False)` reply containing Chinese
+  (E8 calibration hints in `device_info`) raised `UnicodeEncodeError` and killed
+  the whole stdio round trip (`p1` 59/60, `g-stroke-mock` 5/6). A new pytest
+  guard pins `PYTHONIOENCODING=cp1252` so this stays covered on every OS; CI
+  deliberately does NOT set `PYTHONIOENCODING` so Windows keeps acting as a
+  hostile-encoding regression environment. `ruff check .`, `pytest -q` (15/15)
+  and the full suite under cp1252 all pass. No firmware change / re-flash.
+
 ## [0.2.0] - 2026-11-29
 
 The first tagged release. Everything below was verified on real hardware
 (ESP32-WROOM-32E, PHY110 / ColorOS 16, 1080x2376) plus a fully offline
 regression suite. The functional baseline is commit `f8d8854`; the local tag
 `v0.2.0` is placed on the P0-1 engineering-base commit that added the licence,
-packaging and CI files (no git remote is configured yet).
+packaging and CI files (the repository was published to GitHub afterwards).
 
 ### Added
 
