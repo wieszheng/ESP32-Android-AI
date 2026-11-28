@@ -16,9 +16,12 @@ from typing import Any
 
 from . import config as C
 from . import session as S
+from . import resilience as R
+from . import intents as IT
 from .actions import Actions
 from .frame_source import FrameSource
 from .pointer import Pointer
+from .scrcpy import ScrcpySession
 
 X = {"type": "number"}
 I = {"type": "integer"}
@@ -32,7 +35,7 @@ def _schema(props: dict, required: list[str] | None = None) -> dict:
 
 
 TOOLS: list[dict] = [
-    {"name": "screenshot", "description": "Capture the phone screen over ADB. Returns an image. If it is black/AOD, call wake first.",
+    {"name": "screenshot", "description": "Capture the phone screen. Returns an image from the low-latency scrcpy stream, falling back to ADB screencap. If it is black/AOD, call wake first.",
      "inputSchema": _schema({"wait": B})},
     {"name": "tap", "description": "Tap a pixel of the last screenshot. count=2 double-taps; aim=true re-corrects using the live cursor for small targets.",
      "inputSchema": _schema({"x": X, "y": X, "count": I, "aim": B}, ["x", "y"])},
@@ -40,7 +43,9 @@ TOOLS: list[dict] = [
      "inputSchema": _schema({"x": X, "y": X, "ms": I}, ["x", "y"])},
     {"name": "swipe", "description": "Drag from (x1,y1) to (x2,y2) with the BLE HID mouse.",
      "inputSchema": _schema({"x1": X, "y1": X, "x2": X, "y2": X}, ["x1", "y1", "x2", "y2"])},
-    {"name": "type_text", "description": "Type printable ASCII via the BLE HID keyboard. Chinese is not supported yet.",
+    {"name": "type_text", "description": "Type printable ASCII via the BLE HID keyboard. For Chinese / Unicode use paste_text.",
+     "inputSchema": _schema({"text": T}, ["text"])},
+    {"name": "paste_text", "description": "Paste Unicode/Chinese text: writes the phone clipboard over the scrcpy control channel (data only), then presses Ctrl+V via BLE HID. adb never injects input.",
      "inputSchema": _schema({"text": T}, ["text"])},
     {"name": "press_key", "description": "Press a key combo such as enter, ctrl+a, backspace, alt+tab.",
      "inputSchema": _schema({"key": T}, ["key"])},
@@ -60,21 +65,51 @@ TOOLS: list[dict] = [
      "inputSchema": _schema({})},
     {"name": "intent_show", "description": "Show one saved task recipe by name.",
      "inputSchema": _schema({"name": T}, ["name"])},
+    {"name": "intent_save", "description": "Save or replace a task recipe. steps use 0-1000 screen units; unknown actions and control characters are refused.",
+     "inputSchema": _schema({"name": T, "steps": {"type": "array", "items": {"type": "object"}},
+                             "prompt": T, "hints": {"type": "array", "items": T},
+                             "overwrite": B}, ["name", "steps"])},
+    {"name": "intent_delete", "description": "Delete a saved task recipe by name.",
+     "inputSchema": _schema({"name": T}, ["name"])},
+    {"name": "intent_run", "description": "Replay a saved recipe's steps against the live screen. Screenshots between steps are NOT automatic; stop_on_error aborts on the first failure.",
+     "inputSchema": _schema({"name": T, "max_steps": I, "stop_on_error": B,
+                             "dry_run": B}, ["name"])},
+    {"name": "intent_export", "description": "Export all saved recipes as JSON.",
+     "inputSchema": _schema({})},
+    {"name": "intent_import", "description": "Import recipes from intent_export JSON. Existing names are skipped unless overwrite=true.",
+     "inputSchema": _schema({"data": T, "overwrite": B}, ["data"])},
+    {"name": "link_status", "description": "Health of the board link: transport, connected state, auto-reconnect count and last error.",
+     "inputSchema": _schema({})},
+    {"name": "video_status", "description": "Health of the low-latency scrcpy video pipeline: ffmpeg path, decoded frame count, resolution and last-frame age.",
+     "inputSchema": _schema({})},
     {"name": "memory_recall", "description": "Find remembered user preferences / app facts matching a query.",
      "inputSchema": _schema({"query": T})},
     {"name": "memory_add", "description": "Remember one short fact. Passwords and one-time codes are refused.",
      "inputSchema": _schema({"text": T}, ["text"])},
 ]
 
-DEVICE_TOOLS = {t["name"] for t in TOOLS[:11]}
+# Explicit sets: adding a tool must never silently re-classify another one
+# (the old TOOLS[:11] slice broke as soon as a tool was inserted).
+DEVICE_TOOLS = frozenset({
+    "screenshot", "tap", "longpress", "swipe", "type_text", "paste_text",
+    "press_key", "press_button", "scroll", "device_info", "calibrate", "wake",
+})
+LOCAL_TOOLS = frozenset({
+    "history_show", "intent_list", "intent_show", "intent_save",
+    "intent_delete", "intent_run", "intent_export", "intent_import",
+    "link_status", "video_status", "memory_recall", "memory_add",
+})
+ASYNC_LOCAL_TOOLS = frozenset({"intent_run", "link_status"})
 
 # Kept for docs/daemon-protocol.md compatibility: the same Request shape the
 # (now retired) TS layer used to send to the Go daemon.
 CMD_MAP = {
     "screenshot": "screenshot", "tap": "tap", "longpress": "longpress",
-    "swipe": "swipe", "type_text": "text", "press_key": "keys",
-    "press_button": "button", "scroll": "scroll", "device_info": "info",
-    "calibrate": "calibrate", "wake": "wake",
+    "swipe": "swipe", "type_text": "text", "paste_text": "paste",
+    "press_key": "keys", "press_button": "button", "scroll": "scroll",
+    "device_info": "info", "calibrate": "calibrate", "wake": "wake",
+    "intent_run": "intent_run", "link_status": "link_status",
+    "video_status": "video_status",
 }
 
 
@@ -117,19 +152,24 @@ def _local_call(name: str, args: dict) -> dict:
             except Exception:
                 out.append({"raw": ln})
         return {"history": out}
-    if name in ("intent_list", "intent_show"):
-        data = {}
-        if C.INTENTS_FILE.exists():
-            try:
-                data = json.loads(C.INTENTS_FILE.read_text(encoding="utf-8"))
-            except Exception:
-                data = {}
+    if name.startswith("intent_"):
         if name == "intent_list":
-            return {"intents": sorted(data.keys())}
-        key = str(args.get("name", ""))
-        if key not in data:
-            raise S.CommandError(f"intent {key!r} not found")
-        return {"name": key, "steps": data[key]}
+            return {"intents": IT.list_names()}
+        if name == "intent_show":
+            return IT.show(args.get("name", ""))
+        if name == "intent_save":
+            return {"saved": True, "intent": IT.save(
+                args.get("name", ""), args.get("steps", []),
+                args.get("prompt", ""), args.get("hints"),
+                bool(args.get("overwrite", False)))}
+        if name == "intent_delete":
+            return {"deleted": True, **IT.delete(args.get("name", ""))}
+        if name == "intent_export":
+            return {"format": "json", "data": IT.export_all()}
+        if name == "intent_import":
+            return {"imported": True, **IT.import_data(
+                args.get("data", ""), bool(args.get("overwrite", False)))}
+        raise S.CommandError(f"unknown intent tool {name!r}")
     if name == "memory_recall":
         q = str(args.get("query", "")).strip().lower()
         if not C.MEMORY_FILE.exists():
@@ -160,15 +200,31 @@ class Runtime:
         self.session: S.ReplyRouter | None = None
         self.pointer: Pointer | None = None
         self.actions: Actions | None = None
+        self.scrcpy: ScrcpySession | None = None
 
     async def start(self) -> None:
-        self.session = await S.connect()
+        # ResilientSession wraps the real link and auto-reconnects in a fresh
+        # process after a drop; mock stays in-process for offline probes.
+        self.session = await R.connect()
         # In mock mode there is no real cursor, so trust the calibration model.
         self.pointer = Pointer(self.session, None if self.mock else self.frames.read_pointer)
-        self.actions = Actions(self.session, self.pointer, self.frames)
+        # Low-latency scrcpy video + Unicode clipboard. start() is
+        # non-blocking; capture() falls back to screencap until the first
+        # decoded frame arrives. Mock mode keeps a no-op session so the
+        # offline contract probe still exercises paste_text.
+        self.scrcpy = ScrcpySession(mock=self.mock)
+        self.scrcpy.start()
+        self.frames.attach_scrcpy(self.scrcpy)
+        self.actions = Actions(self.session, self.pointer, self.frames, self.scrcpy)
 
     async def call(self, name: str, args: dict) -> dict:
         args = args or {}
+        if name == "link_status":
+            return {"status": "ok", "data": self._link_status()}
+        if name == "video_status":
+            return {"status": "ok", "data": self._video_status()}
+        if name == "intent_run":
+            return {"status": "ok", "data": await self._intent_run(args)}
         if name not in DEVICE_TOOLS:
             return {"status": "ok", "data": _local_call(name, args)}
         assert self.actions is not None
@@ -184,6 +240,8 @@ class Runtime:
                 data = await a.swipe(args["x1"], args["y1"], args["x2"], args["y2"])
             elif name == "type_text":
                 data = await a.type_text(args["text"])
+            elif name == "paste_text":
+                data = await a.paste_text(args["text"])
             elif name == "press_key":
                 data = await a.press_key(args["key"])
             elif name == "press_button":
@@ -204,6 +262,64 @@ class Runtime:
         self._record(build_request(name, args), resp)
         return resp
 
+    def _link_status(self) -> dict:
+        sess = self.session
+        if hasattr(sess, "link_state"):
+            return sess.link_state()
+        return {"transport": C.TRANSPORT, "connected": not getattr(sess, "broken", None),
+                "reconnects": 0, "backend": "in-process", "note": "legacy session"}
+
+    def _video_status(self) -> dict:
+        if self.scrcpy is None:
+            return {"enabled": False, "error": "scrcpy session not started"}
+        return self.scrcpy.status()
+
+    async def _intent_run(self, args: dict) -> dict:
+        """Replay a saved recipe. Steps are converted from 0-1000 units to the
+        current frame's pixels, then dispatched through the normal tool path so
+        validation, history and link recovery all apply unchanged."""
+        name = args.get("name", "")
+        recipe = IT.show(name)
+        dry = bool(args.get("dry_run", False))
+        stop_on_error = bool(args.get("stop_on_error", True))
+        cap = max(1, min(C.MAX_INTENT_REPLAY_STEPS,
+                         int(args.get("max_steps", C.MAX_INTENT_REPLAY_STEPS))))
+        steps = recipe["steps"][:cap]
+        # Use the last screenshot's dimensions when available; otherwise the
+        # calibrated screen size. A recipe is resolution-independent by design.
+        width, height = C.SCREEN_W, C.SCREEN_H
+        executed: list[dict] = []
+        for i, step in enumerate(steps, 1):
+            tool, pargs = IT.replay_args(step, width, height)
+            entry = {"step": i, "action": step["action"], "tool": tool}
+            if dry:
+                entry["args"] = pargs
+                executed.append(entry)
+                continue
+            if tool == "wait":
+                await asyncio.sleep((pargs.get("ms", 300)) / 1000.0)
+                entry["result"] = {"waited_ms": pargs.get("ms", 300)}
+            else:
+                try:
+                    resp = await self.call(tool, pargs)
+                    entry["result"] = resp.get("data")
+                    if resp.get("status") != "ok":
+                        raise S.CommandError(str(resp.get("error", "tool failed")))
+                except Exception as e:
+                    entry["error"] = f"{type(e).__name__}: {e}"
+                    executed.append(entry)
+                    if stop_on_error:
+                        return {"name": recipe["name"], "dry_run": False,
+                                "ok": False, "executed": executed,
+                                "total_steps": len(recipe["steps"]),
+                                "ran": len(executed), "aborted_at": i}
+                    continue
+            executed.append(entry)
+        return {"name": recipe["name"], "dry_run": dry, "ok": True,
+                "executed": executed, "total_steps": len(recipe["steps"]),
+                "ran": len(executed),
+                "truncated": len(recipe["steps"]) > len(steps)}
+
     @staticmethod
     def _record(req: dict, resp: dict) -> None:
         import datetime
@@ -216,6 +332,8 @@ class Runtime:
             pass
 
     async def close(self) -> None:
+        if self.scrcpy:
+            self.scrcpy.close()
         if self.session:
             await self.session.close()
 

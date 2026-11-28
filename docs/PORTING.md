@@ -44,7 +44,13 @@
 
 - 新增 `internal/video/scrcpy.go`，两档实现：
   - **P1 简单档**：`adb exec-out screencap -p` 循环取帧（PNG，约 200–500 ms/帧，零依赖，先把闭环跑通）。
-  - **P2 低延迟档**：`scrcpy --no-display --video-codec=h264 ...` 的码流交给 ffmpeg 解码。注意 scrcpy 的流格式与上游不同：开头是 64-bit codec metadata（含 SPS/PPS），随后是 **4 字节长度前缀的 NAL**，不是 Annex B 起始码，也不是 BLE 分片；`internal/video/reassembler.go` 不能复用，需新写一个 demuxer。
+  - **P2 低延迟档（已由 `host/scrcpy.py` 实现，2026-11-28 真机 22/22）**：不用 `scrcpy` 客户端二进制，直接把 `scrcpy-server-v3.3.1` push 到 `/data/local/tmp/scrcpy-server.jar`，以 `app_process` 启动，`tunnel_forward=true` 依次 accept `video → control` 两个 socket（本工程 `audio=false`），码流交给 ffmpeg 解码。**v3.3.1 实测结论（已读上游 `Streamer.java` / `Options.java` 源码确认）**：
+    - `raw_stream=true` 会同时关掉 `sendDeviceMeta` / `sendFrameMeta` / `sendDummyByte` / `sendCodecMeta`，剩下的是**裸 Annex-B H.264**（`00000001 67...` 起始码 + SPS/PPS），**不是 4 字节长度前缀的 NAL，也没有 12 字节 video header**。旧版本里「64-bit codec metadata / 4B length prefix」的说法是错的，ffmpeg 直接用 `-f h264 -i pipe:0` 即可。
+    - 非 `raw_stream` 时 `writeVideoHeader()` 才是 12 字节 `codec id + width + height`（大端），`writeFrameMeta()` 是 `ptsAndFlags(8B) + packetSize(4B)`；本工程不走这条路径。
+    - `cleanup=false` 必须显式设置：v3.3.1 默认 `cleanup=true` 会在退出时 `CleanUp.unlinkSelf()` 删掉设备上的 jar，是早期 `Aborted rc=134` 的根因之一。
+    - `max_size=0` 保持物理分辨率 1080×2376；`pointer.py` 的标定基于物理像素，缩放会让 tap 静默错位。
+    - ffmpeg 管道坑：`-fflags nobuffer -flags low_delay` 在本机 build 上对 piped raw H.264 输出 0 帧；默认 probe size 会等更多数据，需 `-probesize 32768`；stdout 用 `read1(65536)` 而不是 `read(n)`。`adb shell` 启动 server 必须 `stdin=DEVNULL`，且 `adb forward` 会立即接受本地连接、需约 1.2 s 等设备端 `LocalServerSocket` 起来，否则 video/control socket 错位。
+    - 中文走 control socket 的 `SET_CLIPBOARD`（type 9，`sequence>0`、`paste=0`、4B 长度 + UTF-8），只写剪贴板数据，粘贴动作由 BLE HID `Ctrl+V` 完成。
   - 上游 `internal/video/ffmpeg.go` 的解码封装可以保留复用。
 
 - `internal/daemon/ops.go`：`videoState()` 里的 `errMirroring` / `errFrozen` 和 `st["ap"] == "streaming"` 是 AirPlay 状态，全部替换成 `FrameSource.Live()` 检查；错误文案改为「检查 adb 连接 / scrcpy 是否在跑 / 开发者选项 USB 调试」。
@@ -160,3 +166,65 @@ Go daemon 可直接走固件 `...0010` 的 PAIR/HELLO/DATA 通道：上游
   可同时在线（`CONFIG_BT_NIMBLE_MAX_CONNECTIONS=3`）。
 - Windows 若把 HOGP 设备接管为系统鼠标，先在蓝牙设置里**忘记设备**再连；
   同进程断开重连会触发 WinRT `ERROR_OPERATION_ABORTED`，重连要换新进程。
+
+## 10. NimBLE-Arduino 1.4.x → 2.6.0 / espressif32 8.0.0 迁移（2026-11-28）
+
+用户要求把固件依赖升到最新，两个包必须**一起升**（NimBLE 2.x 要求
+Arduino core 3.x / IDF 5.x）：
+
+| | 升级前 | 升级后 |
+|---|---|---|
+| espressif32 | 6.13.0 | **8.0.0** |
+| Arduino-ESP32 core | 2.0.17 | **3.3.12** |
+| ESP-IDF | 4.4 | **5.5.x** |
+| GCC | xtensa-esp32-elf 8.4.0 | **xtensa-esp-elf 14.2.0** |
+| NimBLE-Arduino | 1.4.3 | **2.6.0** |
+
+**破坏性 API 变化（已按 2.6.0 tag 的真实头文件逐项核对、适配）**：
+
+- `onConnect(NimBLEServer*, NimBLEConnInfo&)` /
+  `onDisconnect(NimBLEServer*, NimBLEConnInfo&, int reason)`；无参和
+  `ble_gap_conn_desc*` 重载全部删除。1.4.x 会**同时调用**两个重载，所以当时只能
+  覆盖一个；2.x 只有一个，不再有双调用陷阱。句柄改从
+  `connInfo.getConnHandle()` 取。
+- `onWrite(c, NimBLEConnInfo&)` / `onSubscribe(c, NimBLEConnInfo&, uint16_t)`
+  同理。
+- HID setter 改名：`reportMap`→`setReportMap`、`manufacturer`→`setManufacturer`、
+  `pnp`→`setPnp`、`hidInfo`→`setHidInfo`、`inputReport(n)`→`getInputReport(n)`、
+  `outputReport(n)`→`getOutputReport(n)`；`setBatteryLevel()` 多一个 `notify`
+  默认参数。
+- `NimBLEHIDDevice` 构造函数即自动创建 `0x180a/0x1812/0x180f` 服务，
+  `startServices()` 变成 deprecated 空操作；各 `NimBLEService::start()` 也不再
+  需要，`server->start()` 统一启动。
+- 断连后**不再自动重启广播**：须显式 `server->advertiseOnDisconnect(true)`，
+  否则「Android HOGP + 电脑 CLI 双 central」的第二条链路连不上（P0-7 核心条件）。
+- `setScanResponse()` → `enableScanResponse()`。
+- `NimBLEServer::setCallbacks(cb, deleteCallbacks = true)` 默认会 `delete` 回调
+  对象；本工程用 `static` 回调，必须传 `false`，否则析构时崩。
+- NimBLE 自带 `m_subscribedVec` 断连时**不清理**，因此 P0-8 的 `hidPeers[]`
+  按 `conn_handle` 自行记账仍然必需，不能改用 `getSubscribedCount()`。
+
+**工程环境坑**：espressif32 8.0.0 多一个
+`framework-arduinoespressif32-esp32-libs @ ~3.3.12`（`platform.json` 里标
+`optional: true`，但 arduino 框架链接必需），内含 esp-matter 超长路径头文件，
+Windows 需启用 `HKLM\SYSTEM\CurrentControlSet\Control\FileSystem\LongPathsEnabled=1`
+才能解压；PlatformIO IDE 扩展的后台进程会独占 `.pio/packages.lock`，CLI 构建
+可用一次性 `sitecustomize` 旁路锁（只放进本次编译的 `PYTHONPATH`，不改任何
+PlatformIO 安装文件）。
+
+**状态**：源码已适配、静态守卫 `scripts/p0-89-probe.py` **70/70**（新增 12 条
+2.x 迁移守卫）；2026-11-28 已完成 `erase + upload` 真机烧录并重新配对，
+Android 自动重连后双 central (`peers: 2`) 与 HID 均验证通过。
+
+## 11. 烧录后新发现的两个 2.x 坑（已修复）
+
+- **连接后广播不重启**：2.x 的 `NimBLEAdvertising::start()` 在
+  `ble_gap_adv_active()` 为真时直接返回，`onConnect` 回调里的重启因此空转
+  （1.4.x 无此提前返回）。必须在主循环里幂等重试（`ble_poll()` 每秒一次、
+  连接数未满时），否则 Android 连上后电脑侧再也扫不到板子。
+- **WinRT GATT 缓存**：Windows 把板子当 HID 接管后在
+  `BTHPORT\Parameters\Devices` 留下设备记录并缓存旧特征句柄，导致
+  `get_gatt_services_async` 超时或 notify 订阅失效。host 侧统一用
+  `cli_client.ble_connect_kwargs()` 传 `BluetoothCacheMode.UNCACHED`。
+- **plain `...0000` 调试通道**在上述组合下仍不通（写入无串口镜像、无 notify
+  回复），默认加密 CLI `...0010` 正常。详见 `docs/regression-2026-11-28.md`。

@@ -12,6 +12,7 @@ import json
 from typing import Any
 
 from . import config as C
+from . import validate as V
 from .frame_source import FrameSource
 from .pointer import delta_px_to_hid
 from .session import CommandError, ReplyRouter
@@ -30,12 +31,17 @@ BUTTONS = {
 
 
 class Actions:
-    def __init__(self, session: ReplyRouter, pointer, frames: FrameSource) -> None:
+    def __init__(self, session: ReplyRouter, pointer, frames: FrameSource,
+                 scrcpy=None) -> None:
         self.session = session
         self.pointer = pointer
         self.frames = frames
+        self.scrcpy = scrcpy
 
     async def _cmd(self, line: str) -> Any:
+        # P0-9: every generated command passes the same length/control-char
+        # guard before it can reach the firmware's 256-byte line buffer.
+        V.firmware_line(line)
         return (await self.session.command(line)).require_ok()
 
     @staticmethod
@@ -54,7 +60,7 @@ class Actions:
         return {"format": "png", "data": f.b64(),
                 "width": f.width, "height": f.height,
                 "meanLuma": f.luma, "screenOff": FrameSource.looks_off(f),
-                "mock": f.mock}
+                "mock": f.mock, "source": f.source}
 
     async def device_info(self) -> dict:
         info = self._json((await self._cmd("info")).text)
@@ -67,10 +73,11 @@ class Actions:
     # --- pointer actions -----------------------------------------------------
     async def tap(self, x: float, y: float, count: int = 1,
                   aim: bool = False) -> dict:
+        x, y = V.point(x, y)
+        n = V.integer(count or 1, "count", 1, 5)
         rep = await self.pointer.move_to(x, y)
         if aim:
             rep = await self.pointer.aim_and_correct(rep)
-        n = max(1, min(5, int(count or 1)))
         for _ in range(n):
             await self._cmd("click")
         self.frames.wait_settled()
@@ -81,14 +88,17 @@ class Actions:
                 "aim": bool(aim), "nudged": rep.nudged, "count": n}
 
     async def longpress(self, x: float, y: float, ms: int = 1500) -> dict:
+        x, y = V.point(x, y)
+        duration = V.integer(ms or 1500, "ms", 1, 60000)
         await self.pointer.move_to(x, y)
-        duration = max(1, min(60000, int(ms or 1500)))
         await self._cmd(f"press_for {duration}")
         self.frames.wait_settled()
         return {"changed": True, "target": [x, y], "ms": duration}
 
     async def swipe(self, x1: float, y1: float,
                     x2: float, y2: float) -> dict:
+        x1, y1 = V.point(x1, y1)
+        x2, y2 = V.point(x2, y2)
         await self.pointer.move_to(x1, y1)
         dx, dy = delta_px_to_hid(x2 - x1, y2 - y1)
         await self._cmd("press")
@@ -99,17 +109,21 @@ class Actions:
                 "hid": [dx, dy], "speed": C.DEFAULT_SPEED}
 
     async def scroll(self, x: float, y: float, amount: int) -> dict:
+        x, y = V.point(x, y)
+        v = V.integer(amount or 0, "amount", -127, 127)
         await self.pointer.move_to(x, y)
-        v = max(-127, min(127, int(amount or 0)))
         await self._cmd(f"scroll {v} 0")
         self.frames.wait_settled()
         return {"changed": True, "target": [x, y], "amount": v}
 
     # --- keyboard ------------------------------------------------------------
     async def type_text(self, text: str) -> dict:
-        clean = "".join(ch for ch in str(text) if 32 <= ord(ch) < 127)
+        raw = V.text_safety(text)
+        clean = "".join(ch for ch in raw if 32 <= ord(ch) < 127)
         if not clean:
-            raise CommandError("type_text: no printable ASCII in input (HID keyboard is ASCII-only)")
+            raise CommandError(
+                "type_text: no printable ASCII in input; Chinese needs paste_text "
+                "(HID keyboard is ASCII-only)")
         sent = 0
         for i in range(0, len(clean), C.TYPE_CHUNK):
             chunk = clean[i:i + C.TYPE_CHUNK]
@@ -119,18 +133,42 @@ class Actions:
             sent += len(chunk)
         self.frames.wait_settled()
         return {"changed": True, "typed": sent, "ascii_only": True,
-                "dropped": len(str(text)) - sent}
+                "dropped": len(raw) - sent}
+
+    async def paste_text(self, text: str) -> dict:
+        """Unicode / Chinese input via clipboard DATA + BLE HID Ctrl+V.
+
+        The HID keyboard can only emit ASCII. scrcpy's SET_CLIPBOARD writes
+        the text to the phone clipboard (no input event is injected); the
+        paste itself is a normal BLE HID key combo, so the phone still sees a
+        genuine HID keyboard. See host/scrcpy.py.
+        """
+        raw = V.text_safety(text)
+        if not raw:
+            raise CommandError("paste_text: empty text")
+        if self.scrcpy is not None:
+            clip = self.scrcpy.set_clipboard(raw)
+        else:
+            clip = {"mock": True, "clipboard": "set",
+                    "bytes": len(raw.encode("utf-8")), "chars": len(raw),
+                    "paste": 0, "pasteKey": C.CLIPBOARD_PASTE_KEY}
+        key = V.key_combo(C.CLIPBOARD_PASTE_KEY)
+        await self._cmd(f"key {key}")
+        self.frames.wait_settled()
+        return {"changed": True, "chars": len(raw),
+                "ascii_only": all(32 <= ord(ch) < 127 for ch in raw),
+                "clipboard": clip, "pasteKey": key,
+                "method": "SET_CLIPBOARD (data only) + BLE HID Ctrl+V"}
 
     async def press_key(self, combo: str) -> dict:
-        key = str(combo).strip().lower()
-        if not key:
-            raise CommandError("press_key: empty combo")
+        key = V.key_combo(combo)
         await self._cmd(f"key {key}")
         self.frames.wait_settled()
         return {"changed": True, "key": key}
 
     async def press_button(self, name: str) -> dict:
-        key = str(name).strip().upper().replace("-", "_").replace(" ", "_")
+        safe = V.token(name, "button")
+        key = safe.upper().replace("-", "_").replace(" ", "_")
         cmd = BUTTONS.get(key)
         if not cmd:
             raise CommandError(

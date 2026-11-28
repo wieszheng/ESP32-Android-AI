@@ -153,7 +153,7 @@ class BleSession(ReplyRouter):
 
         addr = await cc.find_board(C.SCAN_TIMEOUT_S)
         client = BleakClient(addr, timeout=C.BLE_TIMEOUT_S)
-        await client.connect()
+        await client.connect(**cc.ble_connect_kwargs())
         link = cc.Link(client)
         await link.start()
 
@@ -220,7 +220,7 @@ class PlainSession(ReplyRouter):
 
         addr = await cc.find_board(C.SCAN_TIMEOUT_S)
         client = BleakClient(addr, timeout=C.BLE_TIMEOUT_S)
-        await client.connect()
+        await client.connect(**cc.ble_connect_kwargs())
         obj = cls(client)
         await client.start_notify(
             C.CH_REPLY, lambda _c, d: obj._deliver(bytes(d).decode("utf-8", "replace")))

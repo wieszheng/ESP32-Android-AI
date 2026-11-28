@@ -181,19 +181,36 @@ python scripts/p0-7-cli.py            # 自动复位重开 3 分钟配对窗口
 > CLI 的 `stream` / `snap` / `net` 等视频与 Wi-Fi 子命令在本项目上不支持
 > （眼睛在 scrcpy），HID 与命令通道完全可用。见 README「与电脑侧项目的对接」。
 
-## P0-8 断连安全
+## P0-8 断连安全 —— 源码已实现，编译通过，**待烧录真机复验**
 
 | 操作 | 预期 |
 |---|---|
 | 执行 `press` 后关掉板子电源 / 关手机蓝牙 | 手机不应残留「一直按住」状态 |
 | 重新连上后发 `reset` | 立即释放，可安全重试 |
 | 发 `press_for 30000` 后不理会 | 30 s 后自动松开（不会永久按住） |
+| **电脑侧 worker 反复断连 / 重连（daemon 不重启）** | **Android HOGP 仍在线，后续 HID 报告不报 `Bluetooth HID report failed`** ← 本轮修复的核心缺口 |
+| 断连瞬间有命令在队列里 | 该命令被丢弃（`command_on_disconnect()` + link generation），新链路上不会执行旧命令；host 同样不 replay |
 
-## P0-9 边界确认（写进产品文档）
+实现：`ble_link.cpp::onDisconnect(srv, NimBLEConnInfo&, int reason)` 按
+`connInfo.getConnHandle()` 区分中心设备；
+`ble_hid.cpp` 用 `hidPeers[]` 逐连接记录三个输入报告的 CCCD 订阅；
+`command.cpp` 断连时清空队列、取消 `holdUntil`、递增 `linkGeneration`。
+离线守卫 `scripts/p0-89-probe.py` **70/70**（含 2.x 迁移守卫），`python -m platformio run`
+**SUCCESS**（espressif32 8.0.0 / NimBLE 2.6.0 / GCC 14.2，RAM 12.4% / Flash 50.4%，
+`-Wall` 零警告）。**尚未 `upload`**：烧录会硬复位打断 Android 蓝牙，且跨 IDF 大版本可能需重新配对。
+
+## P0-9 边界确认 —— 源码已实现，编译通过，**待烧录真机复验**
 
 - 打开一个银行 App / 支付页 / DRM 视频，看 scrcpy 是否黑屏 → 记录哪些 App 触发 FLAG_SECURE。
 - 打开游戏 / 金融类 App，确认 BLE HID 输入被当作真实外设（不被判为注入）。
 - 连续跑 100 次 `home + move + click`，记录 `diag` 的 `failed` 与 status 的 `heap` 是否单调下降（内存泄漏）。
+- **已加固的固件边界**：命令行拒绝控制字符 / ≥256 B；数值参数严格 `strtol`
+  （旧 `toInt()` 静默把 `abc` 变 0）；`move`/`flick` DX/DY 绝对值 ≤ 4096、
+  报告数 ≤ 1200（旧 `pace.c` 对 `move 2000000000 0` 会无预算卡死 `loop()`）；
+  `scroll` −127…127、`press_for` 1–60000、`result` 0…2147483647；
+  `cli_session.cpp::plain()` 的栈缓冲显式截断到 `CLI_PLAIN_CAP=96`。
+- **电脑侧同源校验**：`host/validate.py` 拒绝 NaN/Inf、控制字符、命令注入、
+  超长文本、非法 intent step、密钥/验证码；`scripts/p1b-probe.py` **73/73**。
 
 ---
 

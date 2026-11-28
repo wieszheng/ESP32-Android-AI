@@ -39,7 +39,8 @@ import serial
 ROOT = Path(__file__).resolve().parents[1]
 # cli_client lives in the single Python host package (host/), not scripts/.
 sys.path.insert(0, str(ROOT / "host"))
-from cli_client import BoardError, Link, find_board, hello, pair, vector_test
+from cli_client import (BoardError, Link, ble_connect_kwargs, find_board,
+                        hello, pair, vector_test)
 VECTORS = ROOT / "docs" / "upstream-cli-vectors.json"
 OUT = ROOT / "docs" / "p0-7-cli.json"
 
@@ -142,7 +143,7 @@ async def phase1(addr: str, client_id: bytes, rec: dict, board: BoardSerial):
     from bleak import BleakClient
 
     c = BleakClient(addr, timeout=20.0)
-    await c.connect()
+    await c.connect(**ble_connect_kwargs())
     link = Link(c)
     await link.start()
     try:
@@ -189,7 +190,7 @@ def phase2_worker(payload: dict) -> dict:
         c = BleakClient(found, timeout=25.0)
         connected = False
         try:
-            await c.connect()
+            await c.connect(**ble_connect_kwargs())
             connected = True
             link = Link(c)
             await link.start()

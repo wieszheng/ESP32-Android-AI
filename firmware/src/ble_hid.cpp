@@ -15,7 +15,29 @@ static NimBLEServer *pServer = nullptr;
 static NimBLEHIDDevice *pHid = nullptr;
 static NimBLECharacteristic *inputs[3] = {nullptr, nullptr, nullptr};
 
-static volatile bool subscribed = false;
+// --- P0-8: per-connection HID subscription bookkeeping ---------------------
+// Before P0-8 `subscribed` was ONE global bool and every central disconnect
+// called ble_hid_disconnected(). In the two-central setup (Android HOGP +
+// computer-side ...0010 CLI) the worker reconnects in a fresh Python process
+// (WinRT cannot reconnect in-process), so each reconnect cleared the phone's
+// subscription flag and every later HID report failed with
+// "Bluetooth HID report failed" even though dumpsys input still listed the
+// Mouse + Keyboard devices.
+//
+// NimBLE keeps its own m_subscribedVec, but it is NOT pruned on disconnect
+// (notify() merely skips dead peers via getPeerMTU()==0), so its
+// getSubscribedCount() is not a live flag either. Track CCCD subscriptions per
+// conn_handle ourselves: one slot per peer, one bit per input report.
+#ifndef CONFIG_BT_NIMBLE_MAX_CONNECTIONS
+#define CONFIG_BT_NIMBLE_MAX_CONNECTIONS 3
+#endif
+#define HID_MAX_PEERS CONFIG_BT_NIMBLE_MAX_CONNECTIONS
+
+struct HidPeer { uint16_t handle; uint8_t reports; };
+static HidPeer hidPeers[HID_MAX_PEERS];
+static portMUX_TYPE hidMux = portMUX_INITIALIZER_UNLOCKED;
+
+static volatile bool subscribed = false;   // any live HID input subscription
 static volatile bool failed = false;
 static volatile bool releasePending = false;
 static uint8_t mouseButtons = 0;
@@ -57,7 +79,9 @@ static void send(uint8_t id, uint8_t *data, size_t len) {
   if (failed) return;
   NimBLECharacteristic *c = (id >= 1 && id <= 3) ? inputs[id - 1] : nullptr;
   if (!c || !pServer || !subscribed || pServer->getConnectedCount() == 0) {
-    failed = releasePending = true;
+    // GCC 14 deprecates `volatileA = volatileB = value` (-Wvolatile).
+    failed = true;
+    releasePending = true;
     reportsFailed++;
     return;
   }
@@ -70,13 +94,59 @@ static void send(uint8_t id, uint8_t *data, size_t len) {
   if (took > reportMaxMs) reportMaxMs = took;
 }
 
+// All helpers below run under hidMux; keep Serial/logging OUTSIDE the critical
+// section (portENTER_CRITICAL masks interrupts on the ESP32).
+static void recomputeSubscribed() {
+  bool any = false;
+  for (int i = 0; i < HID_MAX_PEERS; i++)
+    if (hidPeers[i].handle != HID_CONN_NONE && hidPeers[i].reports) { any = true; break; }
+  subscribed = any;
+}
+
+static void hidSubChanged(uint16_t handle, uint8_t reportBit, bool on) {
+  if (handle == HID_CONN_NONE || !reportBit) return;
+  portENTER_CRITICAL(&hidMux);
+  int idx = -1;
+  for (int i = 0; i < HID_MAX_PEERS; i++)
+    if (hidPeers[i].handle == handle) { idx = i; break; }
+  if (idx < 0 && on) {
+    for (int i = 0; i < HID_MAX_PEERS; i++)
+      if (hidPeers[i].handle == HID_CONN_NONE) {
+        idx = i;
+        hidPeers[i].handle = handle;
+        hidPeers[i].reports = 0;
+        break;
+      }
+  }
+  if (idx >= 0) {
+    if (on) {
+      hidPeers[idx].reports |= reportBit;
+    } else {
+      hidPeers[idx].reports &= (uint8_t)~reportBit;
+      if (!hidPeers[idx].reports) hidPeers[idx].handle = HID_CONN_NONE;
+    }
+  }
+  recomputeSubscribed();
+  portEXIT_CRITICAL(&hidMux);
+}
+
 class HidSubscription : public NimBLECharacteristicCallbacks {
-  // NimBLE-Arduino 1.4.x (Arduino-ESP32 3.x / IDF 5.x) uses the legacy
-  // ble_gap_conn_desc* callback signature; 2.x uses NimBLEConnInfo&.
-  void onSubscribe(NimBLECharacteristic *, ble_gap_conn_desc *desc, uint16_t sub) override {
-    subscribed = (sub & 1) != 0;
-    LOGF("hid: %s by conn %u\n", subscribed ? "subscribed" : "unsubscribed",
-         desc ? desc->conn_handle : 0);
+  // NimBLE-Arduino 2.x: onSubscribe now receives NimBLEConnInfo& instead of
+  // the legacy ble_gap_conn_desc*; getConnHandle() replaces desc->conn_handle.
+  void onSubscribe(NimBLECharacteristic *c, NimBLEConnInfo &connInfo,
+                   uint16_t sub) override {
+    uint8_t bit = 0;
+    if (c == inputs[0]) bit = 1;        // mouse
+    else if (c == inputs[1]) bit = 2;   // keyboard
+    else if (c == inputs[2]) bit = 4;   // consumer
+    if (!bit) return;
+    uint16_t h = connInfo.getConnHandle();
+    // NIMBLE_SUB_NOTIFY == 0x0001 (NimBLECharacteristic.cpp).
+    bool on = (sub & 1) != 0;
+    hidSubChanged(h, bit, on);
+    LOGF("hid: %s report %u by conn %u (ready=%d)\n",
+         on ? "subscribed" : "unsubscribed", (unsigned)bit, (unsigned)h,
+         subscribed ? 1 : 0);
   }
 };
 static HidSubscription hidSubscription;
@@ -91,31 +161,70 @@ static void resetReports() {
 void ble_hid_begin(NimBLEServer *server) {
   pServer = server;
   pHid = new NimBLEHIDDevice(server);
-  // 1.4.x method names: reportMap / manufacturer / pnp / hidInfo / inputReport.
-  // (2.x renamed them to setReportMap / setManufacturer / ...; see PORTING.md.)
-  pHid->reportMap(const_cast<uint8_t *>(kHidReportMap), sizeof(kHidReportMap));
-  pHid->manufacturer(std::string("ESP32 Android Agent"));
-  pHid->pnp(2, 0x303a, 0x1001, 0x0101);
-  pHid->hidInfo(0, 3);
-  inputs[0] = pHid->inputReport(HID_REPORT_MOUSE);
-  inputs[1] = pHid->inputReport(HID_REPORT_KEYBOARD);
-  inputs[2] = pHid->inputReport(HID_REPORT_CONSUMER);
+  // NimBLE-Arduino 2.x renamed every HID setter:
+  //   reportMap->setReportMap, manufacturer->setManufacturer, pnp->setPnp,
+  //   hidInfo->setHidInfo, inputReport->getInputReport,
+  //   outputReport->getOutputReport. See docs/PORTING.md.
+  pHid->setReportMap(const_cast<uint8_t *>(kHidReportMap), sizeof(kHidReportMap));
+  pHid->setManufacturer(std::string("ESP32 Android Agent"));
+  pHid->setPnp(2, 0x303a, 0x1001, 0x0101);
+  pHid->setHidInfo(0, 3);
+  inputs[0] = pHid->getInputReport(HID_REPORT_MOUSE);
+  inputs[1] = pHid->getInputReport(HID_REPORT_KEYBOARD);
+  inputs[2] = pHid->getInputReport(HID_REPORT_CONSUMER);
   resetReports();
-  if (inputs[0]) inputs[0]->setCallbacks(&hidSubscription);
+  for (int i = 0; i < HID_MAX_PEERS; i++) {
+    hidPeers[i].handle = HID_CONN_NONE;
+    hidPeers[i].reports = 0;
+  }
+  subscribed = false;
+  // Watch all three input CCCDs: the phone subscribes to mouse + keyboard +
+  // consumer separately, and a single report's CCCD write must not flip a
+  // global bool for the whole link.
+  for (int i = 0; i < 3; i++)
+    if (inputs[i]) inputs[i]->setCallbacks(&hidSubscription);
   // A classic WROOM-32E has no battery; report full so Android does not pop a
   // "Bluetooth mouse battery low" notification.
   pHid->setBatteryLevel(100);
-  NimBLECharacteristic *output = pHid->outputReport(HID_REPORT_KEYBOARD);
+  NimBLECharacteristic *output = pHid->getOutputReport(HID_REPORT_KEYBOARD);
   if (output) { uint8_t zero = 0; output->setValue(&zero, 1); }
-  // In 1.4.x every service must be registered explicitly (ble_gatts_add_svcs);
-  // server->start() alone only calls ble_gatts_start().
-  pHid->startServices();
+  // In 2.x services are registered by NimBLEHIDDevice's constructor and
+  // started together by NimBLEServer::start(); startServices() is a deprecated
+  // no-op, so ble_link.cpp calls server->start() once for everything.
   batteryAt = millis();
   LOGF("hid: HOGP ready, report map %u bytes\n", (unsigned)sizeof(kHidReportMap));
 }
 
+bool ble_hid_peer_disconnected(uint16_t conn) {
+  bool wasHid = false, empty = false;
+  portENTER_CRITICAL(&hidMux);
+  for (int i = 0; i < HID_MAX_PEERS; i++) {
+    if (hidPeers[i].handle == conn) {
+      wasHid = hidPeers[i].reports != 0;
+      hidPeers[i].handle = HID_CONN_NONE;
+      hidPeers[i].reports = 0;
+    }
+  }
+  recomputeSubscribed();
+  empty = !subscribed;
+  portEXIT_CRITICAL(&hidMux);
+  LOGF("hid: conn %u left (wasHid=%d, ready=%d)\n",
+       (unsigned)conn, wasHid ? 1 : 0, empty ? 0 : 1);
+  // Only release held inputs when NO HID subscriber survives. Releasing on a
+  // computer-side CLI disconnect would clear mouseButtons/keys while the phone
+  // is still holding them.
+  if (empty) ble_hid_release_all();
+  return wasHid;
+}
+
 void ble_hid_disconnected() {
+  portENTER_CRITICAL(&hidMux);
+  for (int i = 0; i < HID_MAX_PEERS; i++) {
+    hidPeers[i].handle = HID_CONN_NONE;
+    hidPeers[i].reports = 0;
+  }
   subscribed = false;
+  portEXIT_CRITICAL(&hidMux);
   // A lost link must never leave a button held on the phone.
   ble_hid_release_all();
 }

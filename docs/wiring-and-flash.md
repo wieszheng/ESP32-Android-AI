@@ -75,7 +75,7 @@ pio run -t erase              # 全片擦除（换 SDK 版本或 bond 混乱时�
 pio run -t clean              # 清编译缓存
 ```
 
-首次 `pio run` 会下载 espressif32 platform、xtensa 工具链与 NimBLE-Arduino
+首次 `pio run` 会下载 espressif32 platform、xtensa 工具链与 NimBLE-Arduino（8.0.0 还需 `framework-arduinoespressif32-esp32-libs`；Windows 需启用长路径 `LongPathsEnabled=1` 才能解压其中的 esp-matter 头文件）
 （约 200–400 MB），耗时取决于网络。
 
 ### 验证烧录成功

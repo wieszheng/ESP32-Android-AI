@@ -1,8 +1,13 @@
-"""Read-only ADB frame capture and live pointer-coordinate reading.
+"""Read-only ADB frame capture + scrcpy low-latency video + pointer reading.
 
-ADB is used *only* to look at the phone: `exec-out screencap -p` for the frame,
-`dumpsys input` for hoveringPointers. No `adb shell input` is ever issued --
-every action goes out as a BLE HID report from the ESP32 (see actions.py).
+ADB is used *only* to look at the phone: `exec-out screencap -p` (fallback),
+scrcpy H.264 video frames, `dumpsys input` for hoveringPointers. No
+`adb shell input` is ever issued -- every action goes out as a BLE HID report
+from the ESP32 (see actions.py).
+
+When a ScrcpySession is attached, `capture()` returns its newest decoded frame
+(a memory read) instead of paying for a fresh screencap round trip. It falls
+back to screencap automatically whenever no fresh frame is available.
 """
 from __future__ import annotations
 
@@ -31,6 +36,7 @@ class Frame:
     height: int
     luma: float
     mock: bool = False
+    source: str = "screencap"   # screencap | scrcpy | mock
 
     def b64(self) -> str:
         return base64.b64encode(self.png).decode("ascii")
@@ -38,13 +44,19 @@ class Frame:
     def as_dict(self) -> dict:
         return {"format": "png", "data": self.b64(),
                 "width": self.width, "height": self.height,
-                "meanLuma": self.luma, "mock": self.mock}
+                "meanLuma": self.luma, "mock": self.mock,
+                "source": self.source}
 
 
 class FrameSource:
     def __init__(self, adb: Path | str = C.ADB, mock: bool = False):
         self.adb = str(adb)
         self.mock = mock
+        self.scrcpy = None
+
+    def attach_scrcpy(self, session) -> None:
+        """Attach the optional low-latency frame source (host/scrcpy.py)."""
+        self.scrcpy = session
 
     def _run(self, args: list[str], timeout: float = 45) -> subprocess.CompletedProcess:
         return subprocess.run([self.adb, *args], capture_output=True,
@@ -53,6 +65,17 @@ class FrameSource:
     def capture(self) -> Frame:
         if self.mock:
             return self._mock_frame()
+        if self.scrcpy is not None:
+            live = self.scrcpy.latest_frame()
+            if live is not None:
+                png, w, h, luma = live
+                # Coordinates must stay in physical pixel space (see
+                # host/scrcpy.py: max_size=0 + defensive resize).
+                if (w, h) == (C.SCREEN_W, C.SCREEN_H):
+                    return Frame(png, w, h, luma, source="scrcpy")
+        return self._screencap_frame()
+
+    def _screencap_frame(self) -> Frame:
         r = self._run(["exec-out", "screencap", "-p"])
         if r.returncode != 0 or not r.stdout.startswith(b"\x89PNG"):
             raise RuntimeError(
@@ -74,7 +97,7 @@ class FrameSource:
         buf = io.BytesIO()
         im.save(buf, format="PNG")
         return Frame(buf.getvalue(), im.width, im.height,
-                     self._mean_luma(im), mock=True)
+                     self._mean_luma(im), mock=True, source="mock")
 
     @staticmethod
     def _mean_luma(im: Image.Image) -> float:

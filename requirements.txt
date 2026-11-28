@@ -4,3 +4,15 @@ bleak>=0.22
 cryptography>=42
 pyserial>=3.5
 Pillow>=10
+
+# NOT pip packages -- low-latency frames / Chinese input need three external
+# binaries, resolved by host/config.py and host/scrcpy.py:
+#   * adb                       ANDROID_AGENT_ADB, default tools/platform-tools/adb.exe
+#   * scrcpy-server-v3.3.1     tools/scrcpy/scrcpy-server-v3.3.1, pushed to
+#                              /data/local/tmp/scrcpy-server.jar on the phone
+#   * ffmpeg (static single-file build, H.264 decode + MJPEG encode)
+#                              tools/ffmpeg/ffmpeg.exe (ffmpeg 9.0.2, gitignored).
+#                              find_ffmpeg(): ANDROID_AGENT_FFMPEG override,
+#                              tools/ffmpeg/, PATH, then known installs.
+#                              Must pass `ffmpeg -version`.
+# The plain `screencap` fallback and all BLE commands work without them.

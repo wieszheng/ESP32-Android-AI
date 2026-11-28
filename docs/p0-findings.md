@@ -1,6 +1,10 @@
 # P0 真机实测记录
 
-实测时间 2026-11-28。目标：证明「ESP32-WROOM-32E 作为 BLE HID 相对鼠标」能被 Android 正确识别并可靠驱动，为电脑侧 `pointer.go` 提供参数。
+实测时间 2026-11-28。目标：证明「ESP32-WROOM-32E 作为 BLE HID 相对鼠标」能被 Android 正确识别并可靠驱动，为电脑侧指针换算提供参数。
+
+> **实现说明**：本文写于「移植上游 Go daemon」阶段，文中的 `pointer.go` 指上游
+> Go 口径。当前工程电脑侧为**纯 Python**，实际落在 `host/pointer.py` +
+> `host/config.py`；所有实测数值与结论不变。
 
 ## 环境
 

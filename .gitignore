@@ -19,6 +19,7 @@ tools/platform-tools/
 tools/platform-tools.zip
 tools/*.zip
 tools/scrcpy/
+tools/ffmpeg/
 
 # WorkBuddy session data (memory, logs) — not project source
 .workbuddy/

@@ -55,9 +55,14 @@ static int findClient(const uint8_t *id) {
 }
 
 static void plain(uint8_t type, const uint8_t *p, size_t n) {
-  uint8_t out[80];
+  // P0-9: the longest built-in error is 78 bytes and this buffer used to be
+  // 80 -- one byte of headroom for the type byte. Any longer future message
+  // would have memcpy()'d straight past the stack frame. Bound it explicitly;
+  // 1 + CLI_PLAIN_CAP still fits inside one 247-byte MTU notify.
+  uint8_t out[CLI_PLAIN_CAP];
+  if (n > sizeof(out) - 1) n = sizeof(out) - 1;
   out[0] = type;
-  memcpy(out + 1, p, n);
+  if (n) memcpy(out + 1, p, n);
   ble_cli_notify(out, n + 1);
 }
 static void error(const char *why) { plain(CLI_ERROR, (const uint8_t *)why, strlen(why)); }

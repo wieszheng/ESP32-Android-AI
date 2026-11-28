@@ -28,6 +28,27 @@ PlatformIO + Arduino，零 PSRAM、零 Wi-Fi 视频、零 AirPlay。
 
 上游的 USB 绝对鼠标 `abs_mouse.h`（0–32767）在 WROOM-32E 上物理不存在；且 Android 会把 Generic Desktop 下的绝对 X/Y 当相对位移处理。因此本项目**只实现相对鼠标 + 归零校准**，与电脑侧落点拟合配套。
 
+## 依赖版本（2026-11-28 升级到最新）
+
+| 组件 | 版本 |
+|---|---|
+| PlatformIO `espressif32` | **8.0.0**（`platform = espressif32@^8.0.0`） |
+| Arduino-ESP32 core | **3.3.12**（`framework-arduinoespressif32 @ 4.30312.261116`） |
+| ESP-IDF | **5.5.x** |
+| 编译工具链 | **xtensa-esp-elf GCC 14.2.0**（旧 GCC 8.4 不再使用） |
+| NimBLE-Arduino | **2.6.0**（`h2zero/NimBLE-Arduino@^2.6.0`） |
+
+升级前是 `espressif32 6.13.0` / core 2.0.17 / IDF 4.4 / GCC 8.4 / NimBLE 1.4.3。
+两者必须**一起升**：NimBLE 2.x 要求 Arduino core 3.x / IDF 5.x。1.x → 2.x 是
+**破坏性 API 变更**（连接回调改 `NimBLEConnInfo&` 且 `onDisconnect` 多一个
+`reason`、HID setter 改名、断连后不再自动重启广播、`setCallbacks` 默认会
+`delete` 回调对象），本工程源码已按 2.6.0 真实头文件逐项适配，清单见
+`../docs/PORTING.md`。
+
+> **烧录风险**：跨 IDF 4.4 → 5.5 / core 2 → 3 大版本，NVS 里的 BLE bond /
+> 配对记录格式可能变化，**首次烧录后 Android 可能需要在蓝牙设置里重新配对**；
+> 且烧录必然硬复位、打断现有 Android HOGP 链路。按既定选择本轮只编译不烧录。
+
 ## 架构
 
 ```
@@ -88,7 +109,7 @@ ready as 'ESP32 Agent A1B2', heap=198764
 
 > **打开串口会复位板子**：CP210x DevKit 的 DTR/RTS 接在 IO0/EN 上。`platformio.ini` 已设 `monitor_dtr = 0` / `monitor_rts = 0`；自写 Python 脚本要在 `open()` **之前**设 `s.dtr = False; s.rts = False`，且整个调试会话只开一次串口，否则板子重启、Android BLE 断开，命令会报 `err Bluetooth HID report failed`。详见 [../docs/p0-findings.md](../docs/p0-findings.md)。
 
-然后按 [../docs/p0-checklist.md](../docs/p0-checklist.md) 做真机验证：Android 配对 → `getevent -i` 确认设备类型 → 归零与鼠标加速曲线实测 → 加密 CLI 连通。**P0-1…P0-7 已全部实测通过**（P0-7 为 12/12 PASS，见 `../docs/p0-7-cli.json`），剩余 P0-8 断连安全 / P0-9 边界确认。
+然后按 [../docs/p0-checklist.md](../docs/p0-checklist.md) 做真机验证：Android 配对 → `getevent -i` 确认设备类型 → 归零与鼠标加速曲线实测 → 加密 CLI 连通。**P0-1…P0-7 已全部实测通过**（P0-7 为 12/12 PASS，见 `../docs/p0-7-cli.json`）。**P0-8 断连安全 / P0-9 边界确认已在源码实现并编译通过（`-Wall` 零警告），但尚未烧录到板子**——烧录会硬复位并打断 Android 蓝牙，留到下一次统一真机验证；离线守卫见 `scripts/p0-89-probe.py`（58/58）。
 
 ## 命令速查
 
@@ -98,10 +119,10 @@ ready as 'ESP32 Agent A1B2', heap=198764
 |---|---|
 | `ping` / `pace` / `info` / `heap` / `diag` / `status` | 诊断；`pace` 返回 `ok 3` |
 | `home` | 连发 `move(-127,0)` ×25 + `move(0,-127)` ×10，把指针砸进左上角 |
-| `move DX DY [SPEED]` | 匀速相对移动（SPEED 1–40，**默认 2**；上游 CLI 不带 SPEED 时自动走线性区）。标定见 [../docs/calibration.md](../docs/calibration.md)：`pixelsPerHidUnit=2.038`、`Span{530,1166}` |
-| `flick DX DY [SPEED]` | 按下 → 移动 → 松开，无停顿，用于快速滑动 |
-| `press` / `release` / `click` / `press_for MS` | 左键；`press_for` 到点自动松开 |
-| `scroll V H` | 滚轮 / 水平滚动 |
+| `move DX DY [SPEED]` | 匀速相对移动（SPEED 1–40，**默认 2**；上游 CLI 不带 SPEED 时自动走线性区）。标定见 [../docs/calibration.md](../docs/calibration.md)：`pixelsPerHidUnit=2.038`、`Span{530,1166}`。P0-9：严格十进制解析，DX/DY 绝对值 ≤ 4096，单次报告数 ≤ 1200 |
+| `flick DX DY [SPEED]` | 按下 → 移动 → 松开，无停顿，用于快速滑动；参数校验在按下**之前**完成，非法参数不会变成一次点击 |
+| `press` / `release` / `click` / `press_for MS` | 左键；`press_for` 到点自动松开（MS 严格限制 1–60000） |
+| `scroll V H` | 滚轮 / 水平滚动；V/H 严格限制 −127–127 |
 | `type TEXT` | 逐字节 ASCII 输入，4 s 预算，超时回 `err typed N of M: budget` |
 | `key COMBO` | `ctrl+c` / `shift+a` / `alt+tab` / `enter` / `f1`… / `back`(ESC) |
 | `reset` | 释放所有按键、修饰键、consumer 控制，可安全重试 |
@@ -127,7 +148,10 @@ ready as 'ESP32 Agent A1B2', heap=198764
 ## 已知边界
 
 - **FLAG_SECURE**：银行 / 支付 / DRM 页面在 scrcpy、MediaProjection、投屏下都是 GPU 级黑屏，无通用免 root 解法。产品边界里必须写死。
-- **中文输入**：HID 键盘只有 ASCII。中文需走剪贴板或拼音候选方案（P4），本项目未实现。
+- **中文输入（已实现）**：固件 HID 键盘只有 ASCII，电脑侧 `host/actions.py::paste_text` 用 scrcpy `SET_CLIPBOARD`（`paste=0`，只写剪贴板数据）把 UTF-8 文本送进手机，再由本固件的 `key ctrl+v` 完成粘贴。`adb` / scrcpy 不注入任何输入事件。
+- **P0-8 断连安全**：NimBLE-Arduino 2.6.0 的 `onDisconnect(srv, NimBLEConnInfo&, int reason)` 按 `connInfo.getConnHandle()` 区分中心设备。电脑侧 `...0010` / `...0000` central 断开只重置 CLI 会话，**不清除 Android 的 HID 订阅**；HID 订阅者逐个记录在 `ble_hid.cpp` 的 `hidPeers[]`（每个输入报告一个 bit）。任意断连都会 `command_on_disconnect()`：清空命令队列、取消 `press_for` 定时按住、递增 link generation，使断连前排队的命令不会在新链路上执行（host 同样不 replay）。详细原理见 `src/ble_link.cpp` / `src/command.cpp` 注释。
+- **P0-9 边界**：`command_push()` 拒绝控制字符与 ≥256 字节的命令行；`runCommand()` 用 `strtol` 严格解析数值（旧 `String::toInt()` 会把 `abc` 静默变 0）；`pace.c` 的无上界报告循环由 `MOVE_MAX_UNITS=4096` / `MOVE_MAX_REPORTS=1200` 兜底；`cli_session.cpp::plain()` 的明文栈缓冲改为 `CLI_PLAIN_CAP=96` 并显式截断（最长的内置错误 78 B，旧 `out[80]` 只剩 1 B 余量）。电脑侧另有 `host/validate.py` 做同源校验。
+- **`unpair` 仍会清掉 Android 的 HOGP bond**：`ble_unpair()` = `cli_session_forget_all()` + `NimBLEDevice::deleteAllBonds()`，手机侧配对记录还在但板子不认，必须手动连回。按项目决定暂不拆分语义。
 - **Windows 桌面探测（P0-7 已解决）**：Windows 把 HOGP 设备接管为系统蓝牙鼠标时，板子停止广播、WinRT 只返回缓存的标准服务，`...0000` / `...0010` 都看不到。先在 Windows 蓝牙设置里**忘记该设备**，板子重新广播后 `bleak` 就能看到全部厂商服务（P0-7 实测 `...0010` 的 `0011/0012/0013` 三个特征齐全）。固件侧另修了 `onConnect` 连接态继续广播，避免被单个 central 独占。同进程断开重连会触发 WinRT `ERROR_OPERATION_ABORTED`，`scripts/p0-7-cli.py` 把重连放进全新 Python 进程规避。
 - **Recents（已验证）**：Android 没有标准 HID "Recent Apps" usage，`recents` 走键盘 `Alt+Tab`，在 ColorOS 16 上触发 `KEY_GESTURE_TYPE_RECENT_APPS_SWITCHER` 并打开任务卡片。`key esc` 是 `CLOSE_ALL_DIALOGS`、`menu` 是 `KEY_COMPOSE`，**都不能当返回/最近任务用**；返回只用 `back`。
 - **`type` 超长文本**：4 s 预算约 250 字节，客户端应分块发送。

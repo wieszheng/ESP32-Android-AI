@@ -249,13 +249,57 @@ class Session:
         return ctr, chr(plain[0]), plain[1:]
 
 
+def ble_connect_kwargs() -> dict:
+    """Force uncached GATT service discovery on Windows/WinRT.
+
+    Windows claims the board as a system HID device and caches its GATT
+    database (BTHPORT\\Parameters\\Devices gains the board's public address).
+    Later connections then receive stale characteristic handles: writes look
+    successful but notify subscriptions never deliver replies, so the CLI
+    times out even though the link is up. bleak's WinRT backend forwards
+    connect(**kwargs) to _get_services(), which accepts BluetoothCacheMode.
+    UNCACHED re-discovers the real services (including ...0000 / ...0010).
+    On non-Windows platforms this returns {} and connect() is unchanged.
+    """
+    try:
+        from winrt.windows.devices.bluetooth import BluetoothCacheMode
+        return {"service_cache_mode": BluetoothCacheMode.UNCACHED,
+                "cache_mode": BluetoothCacheMode.UNCACHED}
+    except Exception:
+        return {}
+
+
 async def find_board(timeout: float = 8.0) -> str:
+    """Locate the board by name, with two fallbacks for Windows HOGP caching.
+
+    Windows takes the board over as a system Bluetooth mouse and then returns
+    only cached GATT data: the advertisement's ``local_name`` becomes None even
+    though our custom service UUIDs are still broadcast. Match those UUIDs as
+    a fallback, and allow an explicit address (fastest, and it survives a link
+    drop during automatic reconnection).
+    """
+    import os
+
+    pinned = os.environ.get("ANDROID_AGENT_BLE_ADDRESS", "").strip()
+    if pinned:
+        return pinned
+
     from bleak import BleakScanner
     found = await BleakScanner.discover(timeout=timeout, return_adv=True)
+    uuid_hits: list[str] = []
     for addr, (dev, adv) in found.items():
         name = adv.local_name or dev.name or ""
         if name.startswith("ESP32 Agent"):
             return addr
+        uuids = [str(u).lower() for u in (adv.service_uuids or [])]
+        if any(u.startswith("6e400001-a9e8-4b1b-9c39-6d6f8a3c") for u in uuids):
+            uuid_hits.append(addr)
+    if len(uuid_hits) == 1:
+        return uuid_hits[0]
+    if len(uuid_hits) > 1:
+        raise RuntimeError(
+            "multiple ESP32 Agent service UUIDs in range, set "
+            "ANDROID_AGENT_BLE_ADDRESS to pick one: " + ", ".join(uuid_hits))
     raise RuntimeError("no 'ESP32 Agent XXXX' in range (is the board advertising?)")
 
 

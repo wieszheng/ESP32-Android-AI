@@ -17,7 +17,6 @@
     ],
     "gestures": [
       "KEY_GESTURE_TYPE_ACCESSIBILITY_SHORTCUT_CHORD",
-      "KEY_GESTURE_TYPE_SCREENSHOT_CHORD",
       "KEY_GESTURE_TYPE_TOGGLE_POWER",
       "KEY_GESTURE_TYPE_VOLUME_UP"
     ],
@@ -51,6 +50,7 @@
       "KEY_GESTURE_TYPE_VOLUME_UP"
     ],
     "gestures_new": [
+      "KEY_GESTURE_TYPE_SCREENSHOT_CHORD",
       "KEY_GESTURE_TYPE_VOLUME_DOWN"
     ],
     "note": "Consumer VOL_DOWN 0x00EA（volup 对照）"

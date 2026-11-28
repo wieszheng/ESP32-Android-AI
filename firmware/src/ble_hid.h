@@ -6,8 +6,20 @@
 
 class NimBLEServer;
 
+// Sentinel for a connection handle that could not be attributed. NimBLE-Arduino
+// 2.x always supplies a NimBLEConnInfo& (getConnHandle()) on disconnect; this
+// only exists so defensive callers can express "unknown" without colliding
+// with handle 0 (the first HOGP connection really is conn_handle 0).
+#define HID_CONN_NONE 0xFFFFu
+
 void ble_hid_begin(NimBLEServer *server);
-void ble_hid_disconnected();       // a central left: release everything
+
+// P0-8: a *specific* central disconnected. Returns true when that handle owned
+// an active HID input subscription (the Android HOGP peer). A computer-side
+// ...0010 / ...0000 central leaving must NOT clear the phone's subscription.
+bool ble_hid_peer_disconnected(uint16_t conn_handle);
+
+void ble_hid_disconnected();       // full teardown: no peers left / unknown peer
 void ble_hid_poll();               // timed holds, idle release, battery
 bool ble_hid_ready();              // an Android central subscribed to HID input
 bool ble_hid_command_ok();         // no report failed since the command began

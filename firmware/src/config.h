@@ -26,6 +26,14 @@
 #define REPLY_HISTORY 8          // `result ID` lookback
 #define STATUS_CAP 896           // keep the heartbeat inside one MTU
 
+// P0-9 firmware-side input bounds (mirror host/validate.py policy). The host
+// already clamps coordinates, but a plain/CLI central is untrusted: a garbage
+// `move 2000000000 0` used to make pace.c schedule ~1e9 reports at 8 ms each
+// and block loop() forever.
+#define MOVE_MAX_UNITS 4096L     // |dx| / |dy| per move, in HID units
+#define MOVE_MAX_REPORTS 1200L   // hard ceiling on reports from one move
+#define CLI_PLAIN_CAP 96         // plain CLI notify payload (1 type byte + text)
+
 // HID movement (upstream src/hid/pace.h, PACE_VERSION 3)
 // Android's PointerVelocityControl(acceleration=3.0, lowThreshold=500) makes
 // pixels-per-HID-unit nonlinear once a report's velocity rises. Measured on

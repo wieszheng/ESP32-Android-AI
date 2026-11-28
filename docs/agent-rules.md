@@ -7,7 +7,10 @@ description: See and drive a real Android phone through an ESP32 BLE HID board (
 
 `androidagent` is an MCP server on this computer. A small ESP32 board is a **real Bluetooth mouse and keyboard** paired with the Android phone; screenshots come from scrcpy over ADB. Every action is a hardware HID event — nothing is injected with `adb shell input`.
 
-Every command returns JSON. The MCP tools are: `screenshot`, `tap`, `longpress`, `swipe`, `type_text`, `press_key`, `press_button`, `scroll`, `device_info`, `calibrate`, `wake`, plus local `history_show`, `intent_list`, `intent_show`, `memory_recall`, `memory_add`.
+Every command returns JSON. There are 24 MCP tools:
+
+- **Device (12)**: `screenshot`, `tap`, `longpress`, `swipe`, `type_text`, `paste_text`, `press_key`, `press_button`, `scroll`, `device_info`, `calibrate`, `wake`.
+- **Local (12)**: `history_show`, `intent_list`, `intent_show`, `intent_save`, `intent_delete`, `intent_run`, `intent_export`, `intent_import`, `link_status`, `video_status`, `memory_recall`, `memory_add`.
 
 ## The loop
 
@@ -17,7 +20,7 @@ Every command returns JSON. The MCP tools are: `screenshot`, `tap`, `longpress`,
    - `tap x y` (add `aim: true` for small targets after a miss; `count: 2` double-taps)
    - `longpress x y duration_ms 1500`
    - `swipe x1 y1 x2 y2` (scroll a list: swipe up from lower to upper middle)
-   - `type_text "hello"`, `press_key "enter"`, `press_key "ctrl+a"`
+   - `type_text "hello"` (ASCII only), `paste_text "中文 / Unicode"` (clipboard data + BLE HID Ctrl+V), `press_key "enter"`, `press_key "ctrl+a"`
    - `press_button HOME | BACK | RECENTS | APP_SWITCH` — HOME/BACK 走 Consumer Control，RECENTS 走键盘 Alt+Tab（无标准 HID usage，ColorOS 16 已实测）；不要拿 `press_key esc` 当返回键（ESC 只会关闭对话框）
    - `scroll x y amount` (positive = down)
    - `wake` — 点亮熄屏的手机（`REL_X +1/-1` 净零位移，不点击、不导航、指针不移动）
@@ -27,8 +30,9 @@ If a tap returns `changed: false` or a `landed` coordinate that differs from the
 
 ## Typing
 
-- The BLE HID keyboard sends printable ASCII only, one key per character. Chinese input is a P4 item; do not assume pinyin candidates work yet.
-- Tap the field first so it has focus. `press_key ctrl+a` then `press_key backspace` clears it.
+- The BLE HID keyboard sends **printable ASCII only**, one key per character: use `type_text`.
+- **Chinese / Unicode is implemented**: use `paste_text`. It writes the text to the phone clipboard over the scrcpy control channel (`SET_CLIPBOARD`, `paste=0` — data only, no input event), then presses `Ctrl+V` via the real BLE HID keyboard. adb/scrcpy never injects a tap or key. If `video_status` reports the scrcpy pipeline down, `paste_text` still works in degraded/mock mode but will report `mock: true`.
+- `paste_text` rejects control characters and oversized text; it does **not** clear the field. Tap the field first so it has focus, then `press_key ctrl+a` + `press_key backspace` to clear it.
 - A hardware keyboard may hide the on-screen keyboard; the field still receives the keys.
 - Never paste passwords or one-time codes into `memory_add`; the tool refuses them.
 
@@ -36,24 +40,26 @@ If a tap returns `changed: false` or a `landed` coordinate that differs from the
 
 - `memory_recall` with the task words: the user's preferences and app facts.
 - `device_info`: `cmd`, `hid` and `video` must all be healthy. If `hid` is not `paired`, ask the user to pair the board in Android Bluetooth settings within the 3-minute window after power-on.
+- `link_status` / `video_status`: quick health of the BLE worker (auto-reconnect count) and the scrcpy decode pipeline. If `link_status` shows repeated reconnects, still proceed — the daemon recovers by starting a fresh worker process.
 - If the screen is off (black/AOD screenshot), call `wake` once before doing anything else. **Do not try to wake with volume keys** — Android does not treat them as wake keys (measured on ColorOS 16 / Android 16).
 
 ## Save what worked
 
 1. `history_show` — the run's recorded actions.
-2. `intent_list` / `intent_show` — saved task recipes; steps use 0-1000 screen units, convert to pixels with `x * width / 1000`.
-3. Follow recorded steps as references, not blindly: screenshot after each and compare. On a mismatch, drop the script and continue with the normal loop.
+2. `intent_list` / `intent_show` / `intent_save` — saved task recipes; steps use 0-1000 screen units, convert to pixels with `x * width / 1000`. `intent_save` validates steps at save time (action whitelist, coordinates, control characters, length).
+3. `intent_run` replays a recipe; `intent_export` / `intent_import` move recipes between machines. Follow recorded steps as references, not blindly: screenshot after each and compare. On a mismatch, drop the script and continue with the normal loop.
 
 ## Errors to act on
 
 - `daemon unreachable` — start `python -m host` (the MCP server), or set `ANDROID_AGENT_TRANSPORT=mock` for an offline contract check.
 - `hid not paired` — replug the board's power and pair in Android Bluetooth settings within 3 minutes.
-- `video not live` — check `adb devices`, USB debugging, and that scrcpy can start.
+- `command NOT replayed -- retry` — the BLE link dropped mid-command. The daemon already started a fresh worker, but deliberately did **not** resend the command (it cannot know whether the board executed it, and a blind replay could double-tap). Take a fresh `screenshot` before deciding to retry.
+- `video not live` — check `video_status`, `adb devices`, USB debugging, and that `scrcpy-server-v3.3.1` is on the device. `screenshot` automatically falls back to `adb exec-out screencap -p` when no fresh decoded frame exists.
 - `pointer drift` — call `calibrate`, then re-aim.
 
 ## Limits
 
 - **FLAG_SECURE screens are black** (banking, payment, DRM video). This is an Android GPU-level restriction; no non-root workaround. Do not keep retrying — tell the user.
-- No adb injection is used for actions, by design. No app install/launch, no clipboard bridge, no power button. VOLUP/VOLDN exist via `press_button` but **are not wake keys** (measured on ColorOS 16); use `wake` to light a sleeping screen.
-- Screenshots come over ADB: USB debugging (or Wi-Fi ADB) must be on. Latency is ~35-70 ms with scrcpy, higher with the P1 `screencap` fallback.
+- No adb injection is used for actions, by design. No app install/launch, no power button. A **data-only clipboard bridge** exists (`paste_text` writes clipboard bytes via scrcpy control channel; the paste key still comes from BLE HID). VOLUP/VOLDN exist via `press_button` but **are not wake keys** (measured on ColorOS 16); use `wake` to light a sleeping screen.
+- Screenshots come over ADB: USB debugging (or Wi-Fi ADB) must be on. scrcpy keeps only the latest decoded frame in memory, so `screenshot` is effectively a 0 ms read; the `screencap` fallback costs ~0.5–2.5 s per frame. `max_size=0` keeps 1080×2376 physical pixels — never scale, or tap coordinates will silently mis-aim.
 - Coordinates are approximate until calibration has learned this phone's mouse acceleration curve. Prefer `aim: true` on small targets.

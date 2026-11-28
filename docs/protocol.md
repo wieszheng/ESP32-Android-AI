@@ -73,6 +73,19 @@ aad    = 前 5 字节 (type + ctr)
 保证 HID 与 CLI 两个 central 可同时在线。广播数据因 31 字节限制只放得下
 `0x1812` / `0x180F` / `...0000`，`...0010` 靠连接后服务发现拿到，与上游一致。
 
+**断连归属（P0-8 修复）**：`ServerCb::onDisconnect(srv, desc)` 用
+`desc->conn_handle` 判断走的是哪个 central。电脑侧 CLI / 明文 central 断开
+只重置应用层 CLI 会话，**不动 Android 的 HID 订阅**；只有 HOGP 订阅者离开
+（`ble_hid_peer_disconnected()` 返回 true）或已无 central 时才释放按键与鼠标
+状态。任意断连都会 `command_on_disconnect()` 清空命令队列、取消定时按住并
+递增 link generation。修复前每次电脑侧 worker 重连都会清掉全局 `subscribed`，
+导致后续报告全部 `Bluetooth HID report failed`。
+
+> **`unpair` 的副作用**：`ble_unpair()` = `cli_session_forget_all()` +
+> `NimBLEDevice::deleteAllBonds()`（底层 `ble_store_clear()`），会**连 Android
+> 的 HOGP bond 一起清掉**。手机侧配对记录还在但板子不认，因此不会自动重连，
+> 必须手动连回。`scripts/p0-7-cli.py` 跑过之后尤其要注意。按项目决定暂不拆分语义。
+
 ## 2. 命令 DSL
 
 一行 `<十进制id> <command> [args]`。回复必然回显同一个 id，且**只回给发起方**
@@ -93,7 +106,16 @@ aad    = 前 5 字节 (type + ctr)
 
 > **为什么必须匀速**：Android 对蓝牙鼠标有指针加速曲线，报告速度变化会导致
 > 位移与校准时的直线距离不一致。上游 2026-11-06 的 PACE v3 就是为解决这个问题。
-> 电脑侧 `pointer.go` 用观测到的落点在线拟合 `pixelsPerHidUnit`。
+> 电脑侧 `host/pointer.py` 用观测到的落点在线拟合 `pixelsPerHidUnit`。
+>
+> **P0-9 参数边界（2026-11-28 加固）**：所有数值参数用 `strtol` 严格解析，
+> 非数字 token（旧 `String::toInt()` 会静默变 0）直接回
+> `err bad numeric argument`。`move` / `flick` 的 DX/DY 绝对值 ≤ 4096，
+> 且 `pace.c` 生成的报告数 ≤ 1200（防止 `move 2000000000 0` 把 `loop()`
+> 卡死）；`scroll` 为 −127…127；`press_for` 为 1–60000；`result` 为 0…2147483647。
+> `flick` 在参数校验通过后才按下鼠标，非法参数不会退化成一次点击。
+> 命令行本身拒绝控制字符与 ≥256 字节的输入。电脑侧 `host/validate.py`
+> 在发往固件前做同源校验。
 
 ### 键盘
 
@@ -103,7 +125,7 @@ aad    = 前 5 字节 (type + ctr)
 | `key COMBO` | `+` 连接修饰键与主键：`ctrl+c`、`shift+a`、`alt+tab`、`gui+l`。单字符 `a`-`z` / `A`-`Z` / `0`-`9` 直接支持，大写自动加 Shift |
 | `key` 键名 | `enter` `esc` `tab` `space` `backspace` `del` `home` `end` `pgup` `pgdn` `left` `right` `up` `down` `menu` `insert` `capslock` `f1`–`f12`，以及 `` ` - = [ ] \ ; ' , . / ``；`back` = ESC（**仅键名别名，不是返回键**，见下方 Android 专用表） |
 
-HID 键盘只有 ASCII，**不支持中文**，见 README 的已知边界。
+HID 键盘本身只有 ASCII，`type` / `key` 命令不处理 Unicode。**中文/Unicode 已由电脑侧实现**：`host/actions.py::paste_text` 通过 scrcpy control channel 的 `SET_CLIPBOARD`（type 9，`paste=0`，只写剪贴板数据）把 UTF-8 文本送进手机，再由固件 `key ctrl+v` 走 BLE HID 完成粘贴；adb/scrcpy 不注入任何输入事件。见根 README 与 `host/README.md`。
 
 ### Android 专用
 

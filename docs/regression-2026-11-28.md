@@ -36,11 +36,29 @@
 
 第一次串行跑 `keys / wake / calibrate` 时三项全报
 `Bluetooth HID report failed` / `no cursor`，`dumpsys input` 里 `ESP32 Agent`
-消失、板子 `diag.failed` 递增。根因是**测试顺序**：
+消失、板子 `diag.failed` 递增。根因是**测试顺序 + `unpair` 的副作用**：
 
-`p0-7-cli.py` 为了重开 3 分钟配对窗口会用 RTS **硬复位板子**，Android 的
-HOGP 链路随之断开；Android 虽会自动重连，但有分钟级延迟（本次 10:39:44 才
-回到 `STATE_CONNECTED`）。三个脚本恰好跑在这个掉线窗口内。
+`p0-7-cli.py` 为了重开 3 分钟配对窗口先用 RTS **硬复位板子**，Android 的
+HOGP 链路随之物理断开；但真正让手机**不会自动重连**的是脚本随后执行的
+`board.cmd("unpair")` → 固件 `ble_unpair()`：
+
+```cpp
+void ble_unpair() {
+  cli_session_forget_all();
+  NimBLEDevice::deleteAllBonds();   // 底层 ble_store_clear()
+  ...
+}
+```
+
+`deleteAllBonds()` 把 **Android 的 HOGP bond 连同 CLI 配对一起清掉**。手机侧
+配对记录还在，板子却不再认它，所以链路不会自动恢复，必须**手动连回**
+（本次即由用户在蓝牙设置里重新连接）。三个脚本恰好跑在这个掉线窗口内。
+`p0-7-cli.json` 里 `connect_count=2 / disconnect_count=1`、没有
+`hid: subscribed`，也说明那次运行期间 Android 不在线。
+
+> 早期版本把这里记成「硬复位后 Android 自动重连有分钟级延迟」——**不准确**：
+> 硬复位只是断链，删 bond 才是关键。按项目决定暂不拆分 `unpair` 语义，
+> 见 `.workbuddy/memory/MEMORY.md`。
 
 判据与恢复：
 
@@ -53,8 +71,9 @@ adb shell dumpsys bluetooth_manager | grep -E "ConnectionState|ESP32"
 `failed` 不增即表示 HID 订阅恢复（本次 148→184、failed 保持 33）。
 链路恢复后重跑三个脚本全部 PASS。
 
-> **规则**：先跑 P0-7（会复位），等 Android 自动重连、确认 `dumpsys input`
-> 里重新出现 ESP32 设备后，再跑依赖 HID 的 keys / wake / calibrate。
+> **规则**：先跑 P0-7（会硬复位 + 清 bond），**手动连回 Android HOGP**、
+> 确认 `dumpsys input` 里重新出现 ESP32 设备后，再跑依赖 HID 的
+> keys / wake / calibrate。
 
 `wake` 里的 `board.cmd("reset")` 是固件「归零」命令，`keys` 里的
 `reset_settings()` 是重置 Android 设置，二者都在 `open()` 前置低 DTR/RTS，
@@ -74,3 +93,103 @@ adb shell dumpsys bluetooth_manager | grep -E "ConnectionState|ESP32"
 `k≈2.31` 只是**链路自检值**，不是正式标定 `pixelsPerHidUnit=2.038`
 （后者在 `STEP=2` 线性区由 `calibrate-focus.py` 得出）。快速开始命令已注明
 输出到临时目录，避免误覆盖。
+
+---
+
+## 追加回归：P1-enhanced + P0-8 / P0-9（同日，commit `d334a27` 之后）
+
+按「分批交付，先低风险」分两批实现，每批先跑回归再进下一项。
+
+### 离线（无板子、无手机）
+
+| 检查 | 结果 |
+|---|---|
+| `py_compile host/*.py scripts/*.py` | PASS |
+| `scripts/p1-probe.py` | **54/54**（工具数 16→22→24，含真实 stdio 子进程往返） |
+| `scripts/p1b-probe.py` | **73/73**（P0-9 边界、`intent_*` 写入、自动重连策略） |
+| `scripts/p1c-probe.py` | **56/56**（scrcpy 帧源、SET_CLIPBOARD 线格式、`paste_text`） |
+| `scripts/p0-89-probe.py` | **58/58**（当时）→ **70/70**（espressif32 8.0.0 / NimBLE 2.6.0 升级后新增 12 条 2.x 迁移守卫）；固件断连安全 / 边界的静态守卫 + 可执行策略模型 |
+| `python -m host.cli_client --vectors docs/upstream-cli-vectors.json` | **20/20** |
+
+### 真机 / 构建
+
+| 检查 | 结果 |
+|---|---|
+| `scripts/p1-smoke.py --transport plain --with-actions` | **PASS**（`fw 0.1.0`、1080×2376 非 mock PNG、k 实测 2.02067） |
+| `scripts/p1-reconnect-smoke.py` | **10/10**（杀 worker 后 daemon 自动重连，worker PID 两次变化、`reconnects>=1`，daemon 不重启） |
+| `scripts/scrcpy-smoke.py` | **22/22**（live 0.0 ms / screencap 539.4 ms；1080×2376 帧；中文 `Device clipboard set`） |
+| `firmware/ python -m platformio run` | **SUCCESS**（espressif32 8.0.0 / core 3.3.12 / NimBLE 2.6.0 / GCC 14.2 / esptool 5.4.0），RAM 12.4% / Flash 50.4%（660,084 B），`-Wall` 零警告 |
+
+### 本轮新发现的坑（均已写入代码/文档）
+
+- **P0-8 固件真缺口**：旧 `onDisconnect()` 对任意 central 都无条件
+  `ble_hid_disconnected()`，而 `subscribed` 是全局 bool。电脑侧 worker 每次
+  在全新子进程里重连都会把 Android 的 HID 订阅标志清掉，导致
+  `Bluetooth HID report failed`（`dumpsys input` 里 Mouse + Keyboard 仍在）。
+  现改为按 `conn_handle` 记账，且断连时清空命令队列。
+- **P0-9 固件真缺口**：`String::toInt()` 把非数字静默变 0；`pace.c` 对
+  `move 2000000000 0` 会排约 2.5 亿个报告、无预算地卡死 `loop()`；
+  `cli_session.cpp::plain()` 的 `out[80]` 对最长的 78 B 错误消息只剩 1 B 余量。
+  三者已分别用严格 `strtol` 解析、`MOVE_MAX_UNITS`/`MOVE_MAX_REPORTS` 上限、
+  `CLI_PLAIN_CAP` + 显式截断修复。
+- **scrcpy v3.3.1**：`raw_stream=true` 是**裸 Annex-B H.264**，不是
+  `docs/PORTING.md` 旧文写的「4 字节长度前缀 NAL」；`cleanup=false` 必须显式
+  设置，否则 server 退出时会删掉设备上的 jar。详见 `docs/PORTING.md` §2。
+- **WinRT 同进程重连 abort**：自动重连沿用 P0-7 的「全新 Python 子进程」思路，
+  K / client_id 只经 stdin 传递、不落盘。被断连打断的命令**不自动 replay**。
+
+### 当晚烧录与真机复验（2026-11-28，已完成）
+
+用户关闭 PlatformIO IDE 主进程后（`.pio/packages.lock` 释放）执行：
+
+1. `pio run -t erase --upload-port COM7` 全片擦除 11.6 s，再
+   `-t upload --upload-port COM7`：bootloader / partitions / boot_app0 /
+   firmware 四段写入并 **Hash verified**。芯片 `ESP32-D0WD-V3 rev3.1`，
+   MAC `8c:94:df:46:00:18`。启动日志 `heap at boot: 224740`、
+   `hid: HOGP ready, report map 167 bytes`、
+   `ble: all services started by server->start()`、`cli: 0 paired client(s),
+   window 180 s`、`ble: advertising as 'ESP32 Agent 948C'`。
+2. 擦除清掉 Android HOGP bond 与 CLI 配对。Android 侧 `dumpsys input` 一度
+   无 ESP32 设备；手机蓝牙设置重新配对 `ESP32 Agent 948C` 后恢复
+   Mouse + Keyboard，bond `BOND_TYPE_PERSISTENT / le_encrypted:T`。电脑侧
+   首次 ble 会话自动 PAIR，`client_id.bin`(16B) + `pair_key.bin`(32B)
+   落盘 `%APPDATA%\androidagent`；二次纯 HELLO 会话证明窗口关闭后仍可用。
+3. 真机回归：`p0-6-keys.py` **7/7 PASS**、`p0-6-wake.py` **PASS**（355 ms
+   唤醒，sent_delta=2 / fail_delta=0）、`calibrate.py --quick`
+   **k=2.14979, R²=0.999843**（输出写系统临时目录，未覆盖 `docs/calibration-*`）。
+
+#### 烧录后发现并修复的两个 NimBLE 2.x 回归
+
+- **Android 一连上，广播就永久停止（双 central 断链）**：
+  `NimBLEAdvertising::start()` 2.x 开头有
+  `if (ble_gap_adv_active()) return true;`；在 `BLE_GAP_EVENT_CONNECT`
+  回调里广播仍被判定 active，故 `onConnect` 的 `startAdvertising()` 是空操作，
+  随后控制器停广播且无人重启。Windows 全量扫描 23 个设备里完全无 ESP32，
+  pin 地址直连报 `BleakDeviceNotFoundError`。
+  **修复**：`ble_link.cpp::ble_poll()` 主循环每秒幂等重启广播（连接数未满时），
+  `start()` 已活跃时零副作用。只 `upload` 不 `erase`，NVS bond 保留，
+  Android **自动重连**，用户无需再配对。修复后扫描恢复
+  `8C:94:DF:46:00:1A`，board status `peers: 2`。
+- **Windows HOGP 接管导致 GATT 缓存句柄陈旧**：`BTHPORT\Parameters\Devices`
+  新增 `8c94df46001a`；WinRT `get_gatt_services_async` 超时，或能连上但
+  `start_notify` 订阅到缓存句柄、命令有去无回。
+  **修复**：`host/cli_client.py::ble_connect_kwargs()` 在 WinRT 下返回
+  `BluetoothCacheMode.UNCACHED`（`service_cache_mode` + `cache_mode`），
+  `host/session.py` 的 ble/plain 两处连接与 `scripts/p0-7-cli.py` 两处连接
+  统一 `connect(**kwargs)`；非 Windows 自动退化为空参数。Uncached 连接后
+  vendor 服务 `...0000/...0010` 及其特征全部可见。
+
+最终：`python -m host`（默认 ble，24 工具）`initialize` / `device_info` /
+`link_status` 全通（`connected=true, backend=worker, reconnects=0`）；
+经加密 CLI 发 `wake` → `woke:true, sent=2, failed=0`，Android HID 设备号
+稳定不变。离线回归 p1 54/54、p1b 73/73、p1c 56/56、p0-89 **70/70**
+（守卫扩展为同时覆盖主循环自愈，计数不变）、上游向量 20/20。
+
+#### 遗留（不阻塞）
+
+- `plain` (`...0000`) 调试通道在「NimBLE 2.x + Windows HOGP 接管」组合下
+  写入/CCCD 不通：Uncached 连接后特征齐全、`write_gatt_char` 成功，但板子
+  串口无 `2 ok` 镜像、BLE notify 收不到回复；加密 CLI `...0010` 正常。
+  因此 `p1-reconnect-smoke.py --transport plain` 只 **1/2**（`initialize` PASS），
+  未恢复历史 10/10。默认 ble 通道不受影响。
+- `unpair` 语义优化暂不做（用户决定）。

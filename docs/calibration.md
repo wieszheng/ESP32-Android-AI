@@ -1,5 +1,10 @@
 # pixelsPerHidUnit 标定报告（OPPO Find X7 Ultra / ColorOS 16）
 
+> **实现说明（2026-11-28）**：本文写于「移植上游 Go daemon」阶段，文中的
+> `pointer.go` / `Span{W,H}` 指上游 Go 实现的口径。**当前工程已改为纯 Python**，
+> 实际落地在 `host/pointer.py` + `host/config.py`（`PIXELS_PER_HID_UNIT`、
+> `SPAN_W=530` / `SPAN_H=1166`、`DEFAULT_SPEED=2`）。标定数值与结论不变。
+
 **结论先行**：在 `STEP=2`、`STEP_MS=8`、逻辑分辨率 1080×2376 下，
 
 > **d(px) = 2.03973 × N(HID 单位) − 0.877 px**

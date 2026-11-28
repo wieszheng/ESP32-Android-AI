@@ -11,27 +11,39 @@ assert it without a phone or a board.
 from __future__ import annotations
 
 import asyncio
+import math
 from dataclasses import dataclass, asdict
-from typing import Awaitable, Callable
+from typing import Callable
 
 from . import config as C
 
 
+def _finite(v, name: str) -> float:
+    """P0-9: NaN/Inf must never reach round()/int() (they raise or wrap)."""
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        raise ValueError(f"{name}: expected a number, got {v!r}")
+    if not math.isfinite(f):
+        raise ValueError(f"{name}: must be finite (got {v!r})")
+    return f
+
+
 def clamp_hid(nx: int, ny: int) -> tuple[int, int]:
     """Keep a move inside Span{W:530,H:1166} (one screenful of HID units)."""
-    return (max(-C.SPAN_W, min(C.SPAN_W, int(nx))),
-            max(-C.SPAN_H, min(C.SPAN_H, int(ny))))
+    return (max(-C.SPAN_W, min(C.SPAN_W, int(_finite(nx, "nx")))),
+            max(-C.SPAN_H, min(C.SPAN_H, int(_finite(ny, "ny")))))
 
 
 def clamp_px(x: float, y: float) -> tuple[float, float]:
-    return (max(0.0, min(float(C.SCREEN_W) - 1, float(x))),
-            max(0.0, min(float(C.SCREEN_H) - 1, float(y))))
+    return (max(0.0, min(float(C.SCREEN_W) - 1, _finite(x, "x"))),
+            max(0.0, min(float(C.SCREEN_H) - 1, _finite(y, "y"))))
 
 
 def px_to_hid(x: float, y: float) -> tuple[int, int]:
     """Absolute target pixel -> HID units from (0,0). Inverts d = k*N + b."""
-    nx = round((float(x) - C.INTERCEPT_PX) / C.PIXELS_PER_HID_UNIT)
-    ny = round((float(y) - C.INTERCEPT_PX) / C.PIXELS_PER_HID_UNIT)
+    nx = round((_finite(x, "x") - C.INTERCEPT_PX) / C.PIXELS_PER_HID_UNIT)
+    ny = round((_finite(y, "y") - C.INTERCEPT_PX) / C.PIXELS_PER_HID_UNIT)
     return clamp_hid(nx, ny)
 
 

@@ -66,10 +66,18 @@ async def main() -> None:
 
     r = await rpc(srv, 3, "tools/list")
     names = [t["name"] for t in r["result"]["tools"]]
-    ck("tools/list count == 16", len(names) == 16, f"got {len(names)}")
-    ck("tools/list has wake + 11 device + 5 local",
+    # P1 baseline was 16 tools; batch 1 added 6 (intent write side +
+    # link_status), batch 2 added paste_text + video_status = 24. Keep an
+    # exact count so contract drift is visible.
+    ck("tools/list count == 24", len(names) == 24, f"got {len(names)}")
+    ck("tools/list has wake + 12 device + 6 local",
        {"screenshot", "tap", "wake", "history_show", "memory_add"}.issubset(set(names)),
        ",".join(names))
+    ck("tools/list has new write-side tools",
+       {"intent_save", "intent_delete", "intent_run", "intent_export",
+        "intent_import", "link_status"}.issubset(set(names)), ",".join(names))
+    ck("tools/list has batch-2 tools",
+       {"paste_text", "video_status"}.issubset(set(names)), ",".join(names))
 
     ck("notification (no id) not replied", (await srv.handle(
         {"jsonrpc": "2.0", "method": "notifications/initialized"})) is None)
@@ -214,7 +222,7 @@ def stdio_roundtrip() -> None:
         if len(lines) == 3:
             objs = [json.loads(l) for l in lines]
             ck("stdio: ids 1,2,3", [o.get("id") for o in objs] == [1, 2, 3])
-            ck("stdio: tools/list 16", len(objs[1]["result"]["tools"]) == 16)
+            ck("stdio: tools/list 24", len(objs[1]["result"]["tools"]) == 24)
     except Exception as e:
         ck("stdio roundtrip", False, f"{type(e).__name__}: {e}")
 

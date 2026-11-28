@@ -4,6 +4,14 @@
 > 不再有独立的 TCP/Go daemon 进程。本文的 **Request / Response 形状与 MCP 层约定
 > 继续有效**（`host/daemon.py` 的 `build_request()` 保留同一契约，`scripts/p1-probe.py`
 > 对此做断言）；文中提到的 `tcp` / `unix` 传输与 Go `server.go` 改造属历史背景。
+>
+> **P1-enhanced 更新**：当前 `TOOLS` 为 **24 个（12 设备 + 12 本地）**，新增
+> `paste_text`、`video_status`、`link_status` 与 `intent_save` / `intent_delete` /
+> `intent_run` / `intent_export` / `intent_import`。所有外部参数先过
+> `host/validate.py`（P0-9）；真实 BLE 链路跑在 `host/link_worker.py` 的全新子进程里，
+> 由 `host/resilience.py` 自动重连，被中断的设备命令**不自动 replay**。
+> `screenshot` 的 `data` 现在多两个字段：`source`（`scrcpy` / `screencap` / `mock`）
+> 与 `mock`。
 
 ## 传输
 
@@ -38,8 +46,11 @@ Go 侧需改造 `internal/daemon/server.go` 的 `net.Listen("unix", path)`，增
 `screenshot` 的 `data` 形如：
 
 ```json
-{"format":"png","data":"<base64, 无 data: 前缀>","width":1080,"height":2400}
+{"format":"png","data":"<base64, 无 data: 前缀>","width":1080,"height":2376,
+ "meanLuma":77.9,"screenOff":false,"mock":false,"source":"scrcpy"}
 ```
+
+`source` 为 `scrcpy`（低延迟最新帧）/ `screencap`（回退，单帧 `adb exec-out screencap -p`）/ `mock`（离线）。
 
 MCP `tools/call(screenshot)` 会把它转成 `{type:"image", data, mimeType}` + 一行尺寸说明；其余工具把 `data` 序列化成 text content。动作类响应建议带 `changed` 与 `landed`，供 Agent 下一轮自校正。
 
@@ -51,14 +62,24 @@ MCP `tools/call(screenshot)` 会把它转成 `{type:"image", data, mimeType}` + 
 | `tap` | `tap` | `pts:[x,y]`, `count`, `aim` |
 | `longpress` | `longpress` | `pts:[x,y]`, `ms` |
 | `swipe` | `swipe` | `pts:[x1,y1,x2,y2]` |
-| `type_text` | `text` | `text` |
+| `type_text` | `text` | ASCII only，逐字节 HID 键盘 |
+| `paste_text` | `paste` | `text` 为 UTF-8；scrcpy `SET_CLIPBOARD` 写剪贴板数据（`paste=0`），再由 BLE HID `Ctrl+V` 粘贴。**adb 不注入输入** |
 | `press_key` | `keys` | `text` |
-| `press_button` | `button` | `text`: HOME / BACK / RECENTS / APP_SWITCH |
-| `scroll` | `scroll` | **[daemon 扩展]** `pts:[x,y]`, `text=<amount>` |
+| `press_button` | `button` | `text`: HOME / BACK / RECENTS / APP_SWITCH / VOLUP / VOLDN / MUTE / PLAYPAUSE |
+| `scroll` | `scroll` | **[daemon 扩展]** `pts:[x,y]`, `text=<amount>`，范围 −127–127 |
 | `device_info` | `info` | 需精简字段（见 PORTING.md §3） |
 | `calibrate` | `calibrate` | 复用上游实现 |
+| `wake` | `wake` | `REL_X +1/-1` 净零双报告，熄屏唤醒 |
+| `link_status` | `link_status` | 本地工具，报告 transport / connected / reconnects / 最近错误 |
+| `video_status` | `video_status` | 本地工具，报告 ffmpeg 路径、解码帧数、分辨率、最新帧年龄 |
+| `intent_run` | `intent_run` | 本地工具，replay 0-1000 屏幕单位的配方步骤 |
 
-**本地工具**（`history_show` / `intent_list` / `intent_show` / `memory_recall` / `memory_add`）不产生 Request，由 TypeScript 进程直接读写配置目录。
+**本地工具（12 个）**不产生设备 Request，由 Python 进程直接读写配置目录：
+`history_show`、`intent_list`、`intent_show`、`intent_save`、`intent_delete`、
+`intent_run`、`intent_export`、`intent_import`、`link_status`、`video_status`、
+`memory_recall`、`memory_add`。`intent_*` 写入端做原子落盘
+（`host/intents.py`），步骤保存时即经 `host/validate.py` 校验（动作白名单、
+坐标 0-1000、控制字符、长度、密钥/验证码拒绝）。
 
 ## MCP 层
 

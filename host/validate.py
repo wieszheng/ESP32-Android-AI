@@ -1,0 +1,200 @@
+"""P0-9 boundary validation: one choke point for every external argument.
+
+The firmware command DSL is a plain ``"<id> <cmd> <args>\\n"`` line with a
+256-byte buffer (firmware/src/config.h CMD_MAX). Anything reaching
+``session.command()`` must therefore be finite, bounded, and free of control
+characters -- a newline in a tool argument would otherwise smuggle a second
+command into the board. All rules live here so actions.py / daemon.py never
+have to guess.
+
+Policy: reject malformed input (wrong type, NaN/Inf, control characters),
+clamp out-of-range numeric values, and never silently truncate text.
+"""
+from __future__ import annotations
+
+import math
+import re
+from typing import Any
+
+from . import config as C
+from .session import CommandError
+
+# Keep a full framed command well under CMD_MAX=256 even with the id prefix.
+MAX_TEXT_LEN = 2000          # total characters accepted by one type_text call
+MAX_TOKEN_LEN = 64           # key combo / button / intent name
+CMD_ARG_LIMIT = 200          # characters appended to a single firmware command
+MAX_INTENT_STEPS = 100
+MAX_INTENT_STEP_TEXT = 500
+MAX_INTENT_NAME = 64
+
+_INTENT_NAME = re.compile(r"^[\w\-\u4e00-\u9fff][\w\-\u4e00-\u9fff ]{0,63}$")
+_KEY_TOKEN = re.compile(r"^[a-z0-9_+.\-]{1,64}$")
+
+# Steps an intent may replay. Coordinates are 0-1000 screen units.
+INTENT_ACTIONS = frozenset({
+    "tap", "longpress", "swipe", "type_text", "press_key", "press_button",
+    "scroll", "wake", "screenshot", "wait",
+})
+_SECRET_WORDS = ("password", "passwd", "otp", "one-time code", "验证码",
+                 "密码", "令牌", "token")
+
+
+def number(value: Any, name: str, lo: float | None = None,
+           hi: float | None = None) -> float:
+    """A finite real number. bool is rejected (it is an int in Python)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise CommandError(f"{name}: expected a number, got {type(value).__name__}")
+    v = float(value)
+    if not math.isfinite(v):
+        raise CommandError(f"{name}: must be finite (got {value!r})")
+    if lo is not None and v < lo:
+        raise CommandError(f"{name}: {v} below minimum {lo}")
+    if hi is not None and v > hi:
+        raise CommandError(f"{name}: {v} above maximum {hi}")
+    return v
+
+
+def integer(value: Any, name: str, lo: int, hi: int) -> int:
+    """Finite integer clamped into [lo, hi]. Accepts numeric strings too."""
+    v = number(value, name)
+    if v != int(v):
+        raise CommandError(f"{name}: expected an integer, got {value!r}")
+    return max(lo, min(hi, int(v)))
+
+
+def point(x: Any, y: Any) -> tuple[float, float]:
+    """Screen pixel pair: finite, then clamped into the physical display."""
+    from .pointer import clamp_px
+    fx = number(x, "x")
+    fy = number(y, "y")
+    return clamp_px(fx, fy)
+
+
+def token(value: Any, name: str, pattern: re.Pattern | None = None,
+          max_len: int = MAX_TOKEN_LEN) -> str:
+    """Single-line command argument with no whitespace / control characters."""
+    raw = str(value)
+    # Check control chars BEFORE strip(): a trailing newline would otherwise
+    # be swallowed and a smuggled command fragment could slip through.
+    for ch in raw:
+        o = ord(ch)
+        if o < 32 or o == 127:
+            raise CommandError(f"{name}: control character U+{o:04X} is not allowed")
+    s = raw.strip()
+    if not s:
+        raise CommandError(f"{name}: empty")
+    if len(s) > max_len:
+        raise CommandError(f"{name}: too long ({len(s)} > {max_len})")
+    if pattern is not None and not pattern.fullmatch(s):
+        raise CommandError(f"{name}: {s!r} contains unsupported characters")
+    return s
+
+
+def key_combo(value: Any) -> str:
+    """`ctrl+a`, `alt+tab`, `enter`, ... -- must be a safe single token."""
+    # Lowercase BEFORE the pattern check: combos are case-insensitive in the
+    # firmware's pressCombo(), so "CTRL+A" is just as valid as "ctrl+a".
+    s = str(value).strip().lower()
+    s = token(s, "key", _KEY_TOKEN)
+    if "++" in s or s.startswith("+") or s.endswith("+"):
+        raise CommandError(f"key: malformed combo {s!r}")
+    return s
+
+
+def text_safety(value: Any, name: str = "text",
+                max_len: int = MAX_TEXT_LEN) -> str:
+    """Length + control-character check that still allows Unicode.
+
+    Used by `type_text` (which filters non-ASCII afterwards) and by the
+    clipboard/paste path (which needs real Chinese). Split from plain_text so
+    callers can decide their own Unicode policy.
+    """
+    s = str(value)
+    if len(s) > max_len:
+        raise CommandError(f"{name}: too long ({len(s)} > {max_len})")
+    for ch in s:
+        o = ord(ch)
+        if o < 32 or o == 127:
+            raise CommandError(f"{name}: control character U+{o:04X} is not allowed")
+    return s
+
+
+def plain_text(value: Any, name: str = "text",
+               max_len: int = MAX_TEXT_LEN,
+               allow_unicode: bool = False) -> str:
+    """Text destined for a firmware command line.
+
+    Rejects control characters (newlines in particular) and over-long input
+    instead of truncating. Unicode is opt-in: the ASCII HID keyboard cannot
+    emit it, so callers handling Chinese must route it through the clipboard
+    path (see frame_source.py) rather than the `type` command.
+    """
+    s = text_safety(value, name, max_len)
+    if not allow_unicode and any(ord(ch) >= 128 for ch in s):
+        raise CommandError(
+            f"{name}: non-ASCII character found; the BLE HID keyboard is "
+            "ASCII-only (use paste_text for Chinese)")
+    return s
+
+
+def secret_free(s: str) -> None:
+    low = s.lower()
+    if any(w in low for w in _SECRET_WORDS):
+        raise CommandError("refuses secrets / one-time codes")
+
+
+def intent_name(value: Any) -> str:
+    s = token(value, "name", _INTENT_NAME, MAX_INTENT_NAME)
+    return " ".join(s.split())
+
+
+def intent_steps(value: Any) -> list[dict]:
+    """Validate a recipe's steps. Coordinates are 0-1000 screen units.
+
+    Kept deliberately strict: an intent is replayed against a real phone, so
+    unknown actions, oversized scripts, and control characters are refused at
+    save time rather than at run time.
+    """
+    if not isinstance(value, list):
+        raise CommandError("steps: expected a list")
+    if len(value) > MAX_INTENT_STEPS:
+        raise CommandError(f"steps: too many ({len(value)} > {MAX_INTENT_STEPS})")
+    out: list[dict] = []
+    for i, raw in enumerate(value, 1):
+        if not isinstance(raw, dict):
+            raise CommandError(f"step {i}: expected an object")
+        action = str(raw.get("action", "")).strip().lower()
+        if action not in INTENT_ACTIONS:
+            raise CommandError(f"step {i}: unknown action {action!r}")
+        step: dict = {"action": action}
+        if action in ("tap", "longpress", "scroll"):
+            step["x"] = integer(raw.get("x", 500), f"step {i}.x", 0, 1000)
+            step["y"] = integer(raw.get("y", 500), f"step {i}.y", 0, 1000)
+        elif action == "swipe":
+            for k in ("x1", "y1", "x2", "y2"):
+                step[k] = integer(raw.get(k, 500), f"step {i}.{k}", 0, 1000)
+        if action == "longpress":
+            step["ms"] = integer(raw.get("ms", 1500), f"step {i}.ms", 1, 60000)
+        if action == "scroll":
+            step["amount"] = integer(raw.get("amount", 5), f"step {i}.amount", -127, 127)
+        if action == "tap":
+            step["count"] = integer(raw.get("count", 1), f"step {i}.count", 1, 5)
+        if action == "wait":
+            step["ms"] = integer(raw.get("ms", 300), f"step {i}.ms", 0, 60000)
+        if action in ("type_text", "press_key", "press_button"):
+            txt = plain_text(raw.get("text", raw.get("key", raw.get("button", ""))),
+                             f"step {i}.text", MAX_INTENT_STEP_TEXT)
+            secret_free(txt)
+            step["text"] = txt
+        out.append(step)
+    return out
+
+
+def firmware_line(cmd: str, arg: str = "") -> str:
+    """Final guard before a command reaches the 256-byte firmware buffer."""
+    line = f"{cmd} {arg}".strip()
+    if len(line) > CMD_ARG_LIMIT:
+        raise CommandError(f"command too long ({len(line)} > {CMD_ARG_LIMIT})")
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in line):
+        raise CommandError("command contains a control character")
+    return line

@@ -73,3 +73,41 @@ TRANSPORT = os.environ.get("ANDROID_AGENT_TRANSPORT", "ble")  # ble | plain | mo
 BLE_TIMEOUT_S = 20.0
 SCAN_TIMEOUT_S = 8.0
 COMMAND_TIMEOUT_S = 8.0
+
+# --- P0-9 boundary / P0-8 safety --------------------------------------------
+CMD_MAX_BYTES = 256            # firmware/src/config.h CMD_MAX
+MAX_COORD_PX = 4096            # reject absurd coordinates before clamping
+MAX_TYPE_TEXT_LEN = 2000       # total chars per type_text call
+MAX_KEY_LEN = 64
+MAX_INTENT_STEPS = 100
+MAX_INTENT_REPLAY_STEPS = 30   # how many steps one intent_run may execute
+INTENT_UNIT = 1000             # intent step coordinates are 0-1000 screen units
+LINK_KEEPALIVE_S = 5.0         # idle ping inside the BLE worker
+
+# --- scrcpy low-latency video + Unicode clipboard (P1 batch 2) --------------
+# scrcpy-server v3.3.1 with raw_stream=true emits a bare Annex-B H.264
+# elementary stream over `adb forward`; ffmpeg decodes it and we keep only the
+# newest frame, so `screenshot` becomes a memory read instead of a fresh
+# `screencap -p` round trip. See host/scrcpy.py.
+SCRCPY_ENABLED = os.environ.get("ANDROID_AGENT_SCRCPY", "1").strip().lower() \
+    not in ("0", "false", "no", "off")
+SCRCPY_VERSION = "3.3.1"
+SCRCPY_SERVER_FILE = ROOT / "tools" / "scrcpy" / "scrcpy-server-v3.3.1"
+SCRCPY_DEVICE_JAR = "/data/local/tmp/scrcpy-server.jar"
+SCRCPY_PORT = int(os.environ.get("ANDROID_AGENT_SCRCPY_PORT", "27183"))
+# 0 = no downscale. pointer.py's calibration is in physical pixels, so a
+# scaled frame would silently mis-aim every tap. Verified 1080x2376 on device.
+SCRCPY_MAX_SIZE = 0
+SCRCPY_BIT_RATE = int(os.environ.get("ANDROID_AGENT_SCRCPY_BITRATE", "16000000"))
+SCRCPY_MAX_FPS = 30
+# Default OFF: waking the screen is the BLE HID `wake` tool's job, never an
+# adb/scrcpy side effect. Override for a headless bench run.
+SCRCPY_POWER_ON = os.environ.get("ANDROID_AGENT_SCRCPY_POWER_ON", "0").strip().lower() \
+    in ("1", "true", "yes", "on")
+SCRCPY_FRAME_MAX_AGE_S = 3.0
+SCRCPY_CONNECT_TIMEOUT_S = 8.0
+SCRCPY_CLIPBOARD_MAX_BYTES = (1 << 18) - 14   # scrcpy MESSAGE_MAX_SIZE - 14
+
+# SET_CLIPBOARD (type 9) carries clipboard DATA only; the actual paste is a
+# BLE HID Ctrl+V. adb/scrcpy never inject an input event.
+CLIPBOARD_PASTE_KEY = "ctrl+v"

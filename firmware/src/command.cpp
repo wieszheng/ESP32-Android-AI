@@ -10,6 +10,9 @@
 #include "portable/pace.h"
 
 #include <NimBLEDevice.h>
+#include <errno.h>
+#include <math.h>
+#include <stdlib.h>
 #include <string.h>
 
 // --- SPSC queue: NimBLE host task -> Arduino loop ---------------------------
@@ -18,7 +21,10 @@ static volatile uint8_t qHead = 0, qTail = 0;
 static portMUX_TYPE qMux = portMUX_INITIALIZER_UNLOCKED;
 static uint32_t commandsRun = 0, commandErrors = 0;
 
-static uint32_t holdUntil = 0;   // `press_for MS`, 0 = none
+static volatile uint32_t holdUntil = 0;   // `press_for MS`, 0 = none
+// Bumped by command_on_disconnect() (NimBLE host task). Commands carry the
+// generation they were pushed under; command_process_one() drops stale ones.
+static volatile uint8_t linkGeneration = 0;
 
 // --- `result ID` lookback ---------------------------------------------------
 struct ReplyRecord { uint32_t id; String body; };
@@ -34,16 +40,40 @@ static void historyPut(uint32_t id, const String &body) {
 void command_init() {
   memset(queue, 0, sizeof queue);
   for (auto &h : history) { h.id = 0; h.body = String(); }
+  linkGeneration = 0;
+  holdUntil = 0;
+}
+
+void command_on_disconnect() {
+  // Invalidate first, then flush. Both run in the NimBLE host task; the loop
+  // task only ever reads these, so no lock is needed for the scalars.
+  linkGeneration = (uint8_t)(linkGeneration + 1);
+  portENTER_CRITICAL(&qMux);
+  // GCC 14 (espressif32 8.0.0) deprecates chained assignment to a volatile
+  // left operand (-Wvolatile); keep the two stores explicit.
+  qHead = 0;
+  qTail = 0;
+  portEXIT_CRITICAL(&qMux);
+  holdUntil = 0;
+  LOGF("cmd: link dropped, queue flushed (gen=%u)\n", (unsigned)linkGeneration);
 }
 
 bool command_push(char origin, const char *line, size_t n) {
   if (!line || n == 0 || n >= sizeof(Command::text)) return false;
+  // P0-9: the DSL is a single line. Reject control characters (NUL, CR/LF,
+  // tabs) at the transport boundary rather than letting them reach toInt()/
+  // typeText(). host/validate.py applies the same rule one layer earlier.
+  for (size_t i = 0; i < n; i++) {
+    unsigned char ch = (unsigned char)line[i];
+    if (ch < 32 || ch == 127) return false;
+  }
   String s;
   s.concat(line, n);
   Command c{};
   memcpy(c.text, line, n);
   c.text[n] = 0;
   c.origin = origin;
+  c.gen = linkGeneration;
   int sp = s.indexOf(' ');
   c.id = (uint32_t)(sp > 0 ? s.substring(0, sp).toInt() : 0);
 
@@ -82,6 +112,50 @@ static void movePaced(long dx, long dy, int step) {
     if (!ble_hid_command_ok()) return;
     delay(STEP_MS);
   }
+}
+
+// --- P0-9 input guards ------------------------------------------------------
+// pace.c computes n = ceil(hypot(dx,dy)/step) with NO upper bound. Before this
+// guard, "move 2000000000 0" scheduled ~2.5e8 reports at 8 ms and blocked
+// loop() forever (no budget applies to moves, unlike `type`).
+static bool moveWithinBudget(long dx, long dy, int step) {
+  double len = hypot((double)dx, (double)dy);
+  long n = (len > 0.0 && step > 0) ? (long)ceil(len / step) : 0;
+  return n <= MOVE_MAX_REPORTS;
+}
+
+// Split up to three tokens, skipping runs of spaces. Commands with free-form
+// text (`type`, `key`) still use the untouched `arg` string.
+static void splitTokens(const String &arg, String out[3]) {
+  int pos = 0;
+  for (int k = 0; k < 3 && pos < (int)arg.length(); k++) {
+    while (pos < (int)arg.length() && arg[pos] == ' ') pos++;
+    if (pos >= (int)arg.length()) break;
+    int sp = arg.indexOf(' ', pos);
+    out[k] = sp < 0 ? arg.substring(pos) : arg.substring(pos, sp);
+    if (sp < 0) break;
+    pos = sp + 1;
+  }
+}
+
+// Strict base-10 integer token. Empty -> def. String::toInt() silently turns
+// "abc" / "1e9" into 0, which used to make a malformed command a quiet no-op;
+// reject it so the caller can retry with a correct command.
+static bool argNumber(const String &t, long def, long lo, long hi, long &out) {
+  if (!t.length()) { out = def; return true; }
+  char *end = nullptr;
+  errno = 0;
+  long v = strtol(t.c_str(), &end, 10);
+  if (end == t.c_str() || *end != 0 || errno == ERANGE) return false;
+  if (v < lo || v > hi) return false;
+  out = v;
+  return true;
+}
+
+static bool moveArgs(const String tok[3], long &a, long &b, long &c) {
+  return argNumber(tok[0], 0, -MOVE_MAX_UNITS, MOVE_MAX_UNITS, a) &&
+         argNumber(tok[1], 0, -MOVE_MAX_UNITS, MOVE_MAX_UNITS, b) &&
+         argNumber(tok[2], STEP, 1, 40, c);
 }
 
 struct KeyName { const char *name; uint8_t usage; };
@@ -166,19 +240,8 @@ static String runCommand(const String &body) {
   String cmd = sp < 0 ? body : body.substring(0, sp);
   String arg = sp < 0 ? String() : body.substring(sp + 1);
   cmd.trim();
-  long a = 0, b = 0, c = 0;
-  {
-    int p1 = arg.indexOf(' ');
-    String t1 = p1 < 0 ? arg : arg.substring(0, p1);
-    if (t1.length()) a = t1.toInt();
-    if (p1 >= 0) {
-      String rest = arg.substring(p1 + 1);
-      int p2 = rest.indexOf(' ');
-      String t2 = p2 < 0 ? rest : rest.substring(0, p2);
-      if (t2.length()) b = t2.toInt();
-      if (p2 >= 0) { String t3 = rest.substring(p2 + 1); if (t3.length()) c = t3.toInt(); }
-    }
-  }
+  String tok[3];
+  splitTokens(arg, tok);
 
   if (cmd == "ping") return "ok";
   if (cmd == "pace") return "ok " + String(PACE_VERSION);
@@ -200,14 +263,15 @@ static String runCommand(const String &body) {
     for (int i = 0; i < HOME_UP_REPORTS; i++) { hid_mouse_move(0, -127); delay(HOME_GAP_MS); }
     return ble_hid_command_ok() ? "ok" : "err Bluetooth HID report failed";
   }
-  if (cmd == "move") {
-    movePaced(a, b, (int)constrain(c ? c : STEP, 1, 40));
-    return "ok";
-  }
-  if (cmd == "flick") {  // press -> move -> release, no pause
-    hid_mouse_press(MOUSE_LEFT);
-    movePaced(a, b, (int)constrain(c ? c : STEP, 1, 40));
-    hid_mouse_release(MOUSE_LEFT);
+  if (cmd == "move" || cmd == "flick") {
+    long a, b, c;
+    if (!moveArgs(tok, a, b, c)) return "err bad numeric argument";
+    // Check BEFORE pressing: an invalid `flick` must not turn into a click.
+    if (!moveWithinBudget(a, b, (int)c))
+      return "err move out of range or too long";
+    if (cmd == "flick") hid_mouse_press(MOUSE_LEFT);
+    movePaced(a, b, (int)c);
+    if (cmd == "flick") hid_mouse_release(MOUSE_LEFT);  // no pause, like upstream
     return "ok";
   }
   if (cmd == "press") { holdUntil = 0; hid_mouse_press(MOUSE_LEFT); return "ok"; }
@@ -218,13 +282,19 @@ static String runCommand(const String &body) {
     return "ok";
   }
   if (cmd == "press_for") {
-    if (a < 1 || a > 60000) return "err usage: press_for MS (1..60000)";
+    long ms;
+    if (!argNumber(tok[0], 0, 1, 60000, ms))
+      return "err usage: press_for MS (1..60000)";
     hid_mouse_press(MOUSE_LEFT);
-    holdUntil = millis() + (uint32_t)a;
+    holdUntil = millis() + (uint32_t)ms;
     return "ok";
   }
   if (cmd == "scroll") {
-    hid_mouse_move(0, 0, (int8_t)constrain(a, -127, 127), (int8_t)constrain(b, -127, 127));
+    long v, h;
+    if (!argNumber(tok[0], 0, -127, 127, v) ||
+        !argNumber(tok[1], 0, -127, 127, h))
+      return "err bad numeric argument";
+    hid_mouse_move(0, 0, (int8_t)v, (int8_t)h);
     return "ok";
   }
   if (cmd == "type") return typeText(arg);
@@ -262,11 +332,13 @@ static String runCommand(const String &body) {
   }
 
   if (cmd == "result") {
-    uint32_t want = (uint32_t)a;
+    long want;
+    if (!argNumber(tok[0], 0, 0, 2147483647L, want))
+      return "err bad numeric argument";
     for (const auto &h : history)
-      if (h.id == want && h.body.length())
+      if (h.id == (uint32_t)want && h.body.length())
         return "ok " + String(h.id) + " " + h.body;
-    return "err unknown id " + String(want);
+    return "err unknown id " + String((uint32_t)want);
   }
   if (cmd == "unpair") { ble_unpair(); return "ok"; }
 
@@ -277,6 +349,13 @@ static String runCommand(const String &body) {
 void command_process_one(uint32_t wait_ms) {
   Command c;
   if (!command_pop(c, wait_ms)) return;
+  if (c.gen != linkGeneration) {
+    // Pushed on a link that has since disconnected. The host does not replay
+    // interrupted commands, so executing this now would be a surprise action.
+    LOGF("cmd: dropped stale command (gen %u != %u)\n",
+         (unsigned)c.gen, (unsigned)linkGeneration);
+    return;
+  }
   ble_hid_command_begin();
   String line = String(c.text);
   int sp = line.indexOf(' ');

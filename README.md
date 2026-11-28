@@ -12,9 +12,11 @@
 |---|---|---|---|
 | Android ↔ 板子 (HOGP) | 送 BLE HID 鼠标/键盘动作 | **必须连** | Android 系统蓝牙配对，原生显示指针 |
 | 电脑 ↔ 板子 (`...0010`) | 电脑侧 Agent 发加密命令 | **必须连**（第二个 central） | X25519 → HKDF-SHA256 → AES-128-GCM，刻意不做 OS 配对 |
-| 电脑 ↔ 手机 (adb/scrcpy) | 取帧 / 截图 | 不需要 | 只取帧，**绝不注入输入** |
+| 电脑 ↔ 手机 (adb/scrcpy) | 取帧 / 写剪贴板数据 | 不需要 | 只取帧、只传剪贴板数据，**绝不注入输入** |
 
-固件 `onConnect` 在连接数未满（`CONFIG_BT_NIMBLE_MAX_CONNECTIONS=3`）时重启广播，所以 **Android HID + 电脑 CLI 两个 central 可以同时在线**（P0-7 实测）。测试时保持蓝牙连接即可，不用断开；`ble: central connected` + `hid: subscribed by conn 0` 就是 Android 的 HOGP 自动连上了。
+固件 `onConnect` 在连接数未满（`CONFIG_BT_NIMBLE_MAX_CONNECTIONS=3`）时重启广播，所以 **Android HID + 电脑 CLI 两个 central 可以同时在线**（P0-7 实测）。测试时保持蓝牙连接即可，不用断开；`ble: central connected` + `hid: subscribed` 就是 Android 的 HOGP 自动连上了。
+
+**P0-8 断连安全**：`onDisconnect` 现在按 `conn_handle` 区分「谁走了」。电脑侧 worker 断连只重置应用层 CLI 会话，**不再清掉 Android 的 HID 订阅标志**；只有 Android HOGP 链路真的断开才释放按键/鼠标状态。修复前每次电脑侧重连都会让后续 HID 报告报 `Bluetooth HID report failed`。
 
 ## 目录
 
@@ -26,19 +28,24 @@ firmware/              PlatformIO 工程（ESP32-WROOM-32E / Arduino / NimBLE）
   src/                 HOGP + 双 GATT service + 命令 DSL + 上游 portable 代码
   README.md            固件专属：接线烧录、命令速查、已知边界
   .pio/                工具链缓存（gitignore，约 2.9G，可重建）
-host/                  单一 Python 电脑侧运行时（P1 已实现）
+host/                  单一 Python 电脑侧运行时（P1 + P1-enhanced）
   cli_client.py        esp32agent 加密 CLI 协议客户端（P0-7 已字节级验证）
   config.py            实测常量：k=2.03973 / Span{530,1166} / SPEED=2
   session.py           ble（加密 CLI）/ plain（明文）/ mock 三种会话
-  frame_source.py      adb 只读取帧 + hoveringPointers 光标 + 黑屏检测
+  frame_source.py      scrcpy 最新帧优先，adb exec-out screencap -p 回退
   pointer.py           Home-to-Target 相对鼠标换算与 aim 二次修正
-  actions.py           11 个设备工具 → 固件命令 DSL
-  daemon.py            MCP JSON-RPC 2.0 over stdio，16 工具
+  actions.py           12 个设备工具 → 固件命令 DSL（含 paste_text）
+  validate.py          P0-9 统一边界校验（有限数值 / 控制字符 / 长度 / intent step）
+  scrcpy.py            scrcpy-server v3.3.1 + ffmpeg 解码 + SET_CLIPBOARD
+  intents.py           intent_* 写入端、原子落盘、0-1000 屏幕单位 replay
+  link_worker.py       全新 Python 子进程里的真实 BLE 链路（绕开 WinRT abort）
+  resilience.py        daemon 侧自动重连；被中断的设备命令不自动 replay
+  daemon.py            MCP JSON-RPC 2.0 over stdio，24 工具（12 设备 + 12 本地）
   __main__.py          python -m host 入口
   README.md            模块说明、运行方式、验证状态
-scripts/               P0 真机取证脚本（adb / 串口 / bleak，全部可复现）
+scripts/               P0 真机取证 + P1 离线/真机回归脚本（全部可复现）
 docs/                  协议、P0 实测报告、清单、标定数据、上游协议原文、Agent 规则
-tools/                 截图证据 p0-captures/ 与下载的 adb（platform-tools/ 为 gitignore）
+tools/                 截图证据 p0-captures/、adb、scrcpy-server、ffmpeg（多为 gitignore）
 ```
 
 ## 快速开始
@@ -46,21 +53,28 @@ tools/                 截图证据 p0-captures/ 与下载的 adb（platform-too
 ```bash
 pip install -r requirements.txt                              # bleak / cryptography / pyserial / Pillow
 python -m host.cli_client --vectors docs/upstream-cli-vectors.json   # 20/20 上游黄金向量
-python scripts/p0-7-cli.py                                   # 真机 PAIR→HELLO→DATA→断连重连，12/12 PASS
-python scripts/p0-6-wake.py                                  # 熄屏 wake 复测
-python scripts/calibrate.py --quick --out /tmp/calibration-check.csv   # 链路自检（不覆盖正式标定）
-python scripts/p1-probe.py                               # P1 离线契约自检，52/52
-python scripts/p1-smoke.py --transport plain --with-actions  # P1 真机无副作用 smoke
+python scripts/p1-probe.py                               # P1 离线契约自检，54/54
+python scripts/p1b-probe.py                              # 第一批增强离线自检，73/73
+python scripts/p1c-probe.py                              # 第二批增强离线自检，56/56
+python scripts/p0-89-probe.py                            # 固件断连安全/边界/2.x 迁移离线自检，70/70
 python -m host                                           # 启动 MCP server（默认 ble 加密通道）
 
+# 需要真机（手机 + 板子 + adb）
+python scripts/p0-7-cli.py                               # 真机 PAIR→HELLO→DATA，12/12 PASS
+python scripts/p1-smoke.py --transport plain --with-actions   # 真机无副作用 smoke
+python scripts/p1-reconnect-smoke.py                     # 杀 worker 后 daemon 自动重连，10/10
+python scripts/scrcpy-smoke.py                           # 低延迟取帧 + 中文剪贴板，22/22
+python scripts/p0-6-wake.py                              # 熄屏 wake 复测
+python scripts/calibrate.py --quick --out /tmp/calibration-check.csv   # 链路自检（不覆盖正式标定）
+
 cd firmware
-pio run                                                      # RAM 12.3% / Flash 50.2%
-pio run -t upload                                            # COM7
+python -m platformio run                                  # espressif32 8.0.0 / NimBLE 2.6.0，RAM 12.4% / Flash 50.4%
+python -m platformio run -t upload                        # COM7
 ```
 
 > Windows 两个坑：① CP210x 打开串口**之前**必须设 `s.dtr=False; s.rts=False`，否则板子复位、BLE 断链；② Windows 把 HOGP 设备接管为系统蓝牙鼠标后会只返回缓存的标准服务，先在蓝牙设置里「忘记」该设备，板子重新广播，`bleak` 才能看到 `0011/0012/0013`。详见 `docs/p0-findings.md`。
 >
-> **测试顺序坑**：`p0-7-cli.py` 会硬复位板子，Android HOGP 随之短暂掉线（自动重连有分钟级延迟）。跑 `keys` / `wake` / `calibrate` 前先确认 `adb shell dumpsys input | grep "ESP32 Agent"` 能看到设备。完整回归记录见 `docs/regression-2026-11-28.md`。
+> **测试顺序坑（归因已修正）**：`p0-7-cli.py` 里的 `board.reset()` 只是 RTS 硬复位、物理断链；真正让 Android **不会自动重连**的是紧随其后的 `board.cmd("unpair")` → 固件 `ble_unpair()` = `cli_session_forget_all()` + `NimBLEDevice::deleteAllBonds()`（底层 `ble_store_clear()`），**把 Android 的 HOGP bond 一并清掉**。手机侧配对记录还在但板子不认，所以必须**手动连回**。判据：`adb shell dumpsys input | grep "ESP32 Agent"` 应看到 Mouse + Keyboard。跑 `keys` / `wake` / `calibrate` 前先确认它已恢复。完整回归记录见 `docs/regression-2026-11-28.md`。
 
 ## P0 实测状态（OPPO Find X7 Ultra / PHY110 / ColorOS 16 / Android 16）
 
@@ -71,8 +85,10 @@ pio run -t upload                                            # COM7
 | P0-6 按键 | homescreen / back / recents / volup / voldn / menu / mute / playpause 全部 PASS |
 | `wake` | 零位移报告被 Linux `hid-input` 丢弃 → 改 `REL_X +1/-1` 净零双报告，熄屏 ~235 ms 唤醒 ✅ |
 | P0-7 加密 CLI | 上游向量 20/20 + 真机 12/12 PASS，配对存 NVS，断连重连只 HELLO ✅ |
+| P0-8 断连安全 | 按 `conn_handle` 区分 HID 订阅者与 CLI central；断连时清空待执行命令队列、取消定时按住 ✅ **已编译通过，尚未烧录** |
+| P0-9 边界确认 | host `validate.py` + 固件严格数值解析 / 报告数上限 / 控制字符拒绝 / CLI 明文缓冲上界 ✅ **已编译通过，尚未烧录** |
 
-详见 `docs/p0-findings.md`、`docs/p0-checklist.md` 与各 `docs/*.json` 机器可读结果。剩余：P0-8 断连安全、P0-9 边界确认。
+详见 `docs/p0-findings.md`、`docs/p0-checklist.md` 与各 `docs/*.json` 机器可读结果。
 
 ## 技术栈决策
 
@@ -82,25 +98,40 @@ pio run -t upload                                            # COM7
 
 ## P1 已实现（纯 Python host 运行时）
 
-`python -m host` 启动 MCP server over stdio，暴露 16 个工具（11 设备 + 5 本地），
-契约见 `docs/daemon-protocol.md`、Agent 策略见 `docs/agent-rules.md`。
+`python -m host` 启动 MCP server over stdio，暴露 **24 个工具（12 设备 + 12 本地）**，契约见 `docs/daemon-protocol.md`、Agent 策略见 `docs/agent-rules.md`。
 
-- **链路**：`ble`（默认，`...0010` 加密 CLI，首次 PAIR 后 K 落盘、重连只 HELLO）/
-  `plain`（`...0000` 明文调试，无需 PAIR 窗口）/ `mock`（离线）。
-- **眼睛**：`adb exec-out screencap -p` 只读取帧，`dumpsys input` 读实时光标；
-  adb 绝不注入输入。黑屏/AOD 时 `screenshot` 返回 `screenOff=true`，Agent 先 `wake`。
-- **手**：Home-to-Target 相对鼠标，`d=2.03973N−0.877`、`Span{530,1166}`、
-  `SPEED=2`；按键策略严格按 `docs/p0-6-key-matrix.csv`（RECENTS 是 Alt+Tab）。
-- **验证**：`scripts/p1-probe.py` 离线 **52/52 PASS**（含真实 stdio 子进程往返）；
-  `scripts/p1-smoke.py --transport plain --with-actions` **真机 PASS**（读到
-  `fw 0.1.0` / `diag sent=961`、1080×2376 非 mock PNG、k 实测 2.02067）。
+- **链路**：`ble`（默认，`...0010` 加密 CLI，首次 PAIR 后 K 落盘、重连只 HELLO）/ `plain`（`...0000` 明文调试）/ `mock`（离线）。
+- **眼睛**：`scrcpy-server v3.3.1` 以 `raw_stream=true` 输出裸 Annex-B H.264，`ffmpeg` 解码后只保留最新帧；`screenshot` 优先读内存里的帧（实测 ~0 ms），无新鲜帧或分辨率不符才回退 `adb exec-out screencap -p`（实测 539–2422 ms）。`max_size=0` 保持 1080×2376 物理像素，与标定坐标严格对齐。`video_status` 报告流水线健康度。
+- **手**：Home-to-Target 相对鼠标，`d=2.03973N−0.877`、`Span{530,1166}`、`SPEED=2`；按键策略严格按 `docs/p0-6-key-matrix.csv`（RECENTS 是 Alt+Tab）。
+- **中文输入**：`paste_text` 用 scrcpy control channel 的 `SET_CLIPBOARD`（type 9，`paste=0`，**只写剪贴板数据**）把 UTF-8 文本送进手机，再由 BLE HID 发 `Ctrl+V` 完成粘贴。`type_text` 仍只走 ASCII HID 键盘。adb/scrcpy **全程不注入输入事件**。
+- **断连自动重连**：真实 BLE 链路放进全新 Python 子进程（WinRT 同进程重连会 `ERROR_OPERATION_ABORTED`），daemon 检测到断连自动拉起新 worker；`link_status` 报告重连次数。被中断的设备命令**不自动 replay**（无法判断板子是否已执行，避免双点击），返回 `command NOT replayed -- retry`。
+- **`intent_*` 写入端**：`intent_save` / `intent_delete` / `intent_run` / `intent_export` / `intent_import`，原子写 `intents.json`，步骤用 0-1000 屏幕单位、保存时即校验。
+- **P0-9 边界**：`host/validate.py` 统一拒绝 NaN/Inf、控制字符、命令注入、超长文本、非法 intent step，并在发往固件前做最终长度/控制字符检查。
 
-模块细节与运行方式见 `host/README.md`。尚未实现：scrcpy 低延迟取帧、中文输入、
-断连自动重连（目前 `link broken` 需重启 daemon）、`intent_*` 写入端。
+### 全量回归（2026-11-28）
+
+| 检查 | 结果 |
+|---|---|
+| `py_compile host/*.py scripts/*.py` | PASS |
+| `p1-probe.py` / `p1b-probe.py` / `p1c-probe.py` / `p0-89-probe.py` | **54/54 · 73/73 · 56/56 · 70/70** |
+| 上游 CLI 黄金向量 | **20/20** |
+| `p1-smoke.py --transport plain --with-actions` | 真机 PASS（`fw 0.1.0`、1080×2376 非 mock PNG、k 实测 2.02067） |
+| `p1-reconnect-smoke.py` | **10/10**，worker PID 两次变化、`reconnects>=1`，daemon 不重启 |
+| `scrcpy-smoke.py` | **22/22**，live 0.0 ms / screencap 539.4 ms、中文剪贴板 `Device clipboard set` |
+| `firmware/ python -m platformio run` | **SUCCESS**（espressif32 8.0.0 / core 3.3.12 / NimBLE 2.6.0 / GCC 14.2 / esptool 5.4.0），RAM 12.4% / Flash 50.4%（660,084 B），`-Wall` 零警告 |
+
+模块细节与运行方式见 `host/README.md`。
+
+## 尚未烧录 / 待确认
+
+- **P0-8 / P0-9 固件改动已编译通过，但尚未 `upload`**：烧录会硬复位板子并打断 Android 蓝牙，按「分批交付，先低风险」留到下一次统一真机验证。烧录后需跑 `p0-6-keys.py` / `p0-6-wake.py` / `calibrate.py --quick`，并确认「电脑侧 worker 反复重连后 Android HID 仍可用」。
+- **固件依赖已升到最新（2026-11-28）**：`espressif32 8.0.0` / Arduino-ESP32 core 3.3.12 / IDF 5.5.x / GCC 14.2 / NimBLE-Arduino 2.6.0（原 6.13.0 / 2.0.17 / IDF 4.4 / GCC 8.4 / 1.4.3）。源码已按 2.x 破坏性 API 全量适配、编译零警告，清单见 `docs/PORTING.md` §10。**跨 IDF 大版本，首次烧录后 Android 可能需要在蓝牙设置里重新配对**；Windows 需 `LongPathsEnabled=1` 才能装齐 `framework-arduinoespressif32-esp32-libs`。
+- **ffmpeg 已固化**：`tools/ffmpeg/ffmpeg.exe` 现为静态单文件 ffmpeg 9.0.2（H.264 解码 + MJPEG 编码），不再依赖剪映安装目录；`find_ffmpeg()` 优先命中它，真机 `scrcpy-smoke.py` 22/22。
+- `unpair` 语义优化（拆分 CLI 配对与 HOGP bond）**暂不做**，见 `.workbuddy/memory/MEMORY.md`。
 
 ## 已知边界
 
-FLAG_SECURE 页面黑屏（GPU 级限制）、HID 键盘仅 ASCII、相对鼠标需标定、小目标用多次逼近。详见 `firmware/README.md`。
+FLAG_SECURE 页面黑屏（GPU 级限制）、相对鼠标需标定、小目标用多次逼近、HID 键盘仅 ASCII（中文走 `paste_text` 剪贴板方案）。详见 `firmware/README.md`。
 
 ## 许可证与署名
 
