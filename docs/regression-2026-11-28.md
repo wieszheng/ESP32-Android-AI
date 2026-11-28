@@ -394,3 +394,68 @@ bond 与 CLI 密钥保留。
 `p0-89 81/81` · **`e-probe 84/84`** · `e9 --offline 11/11` · 向量 20/20；
 真机 **`e6 56/56`** · **`e7 32/32`** · **e9 GATT 完整** · **E8 基线健康**。
 C（setup-tools / doctor）与 F（CHANGELOG / tag / 拆小步）仍待后续。
+
+---
+
+## G 组：上游对齐（2026-11-29，纯 host 侧 / 未重新烧录）
+
+**触发**：用户追问「上游 `esp32-iphone-agent` 支持 `Path` / `Circle` 吗？以及
+`scroll` 纵向 lines + 横向 pan 双轴吗？」核对上游仓库后确认两点层级差异：
+
+1. `path X1 Y1 …` / `circle X Y R` 只存在于上游 **iOS App 的 Actor prompt**
+   （`prompts/actor.md`），固件 `hid_bridge.ino` 的 `run()` 命令表与 Go CLI 的
+   `mcp.go` 工具列表都没有；App 把笔画拆成 `press` + 多个 `move` +
+   `release` 下发。上游 Go `ops.go` 甚至没有 `scroll`。
+2. `scroll A B` 的双轴（Wheel + AC Pan）在**上游固件、我们的固件、HID 描述符**
+   里一直存在（5 字节报告 `[buttons][dx][dy][wheel][pan]`），只是 host
+   `actions.py` 写死 `scroll {v} 0`，MCP schema 也没有 `pan`。
+
+**实现**（只改电脑侧 Python，固件 / bond / CLI 密钥 / 双 central 全程未动）：
+
+| 文件 | 改动 |
+|---|---|
+| `host/config.py` | 新增 G 组常量，与 `firmware/src/config.h` 同源：`MOVE_MAX_UNITS=4096` / `MOVE_MAX_REPORTS=1200` / `STEP 1..40` / 笔画 2–20 点 / `STROKE_MAX_COMMANDS=64` / `STROKE_MAX_REPORTS=6000` / 圆 8–48 段（默认 36） |
+| `host/strokes.py`（新） | 纯函数：像素折线 → 整数 HID `move` 序列；长边按报告预算拆分且端点守恒、`report_count()` 与固件同公式、`circle_points()` 精确闭合 |
+| `host/validate.py` | `clamp_points` / `stroke_points` / `circle_args` / `stroke_step`；`INTENT_ACTIONS` 加 `path` / `circle`；`scroll` step 加 `pan`；`circle` 的 `r<=0` 显式拒绝（不用 clamp 悄悄变 1） |
+| `host/actions.py` | `scroll(..., pan=0)` 发 `scroll V H`；`_stroke()` 用 `press` + N×`move` + `release`，`finally` 保证释放且失败不掩盖原异常；`path()` / `circle()` |
+| `host/daemon.py` | `TOOLS` 24 → **26（14 设备 + 12 本地）**；schema 加 `pan` / `path` / `circle`；`DEVICE_TOOLS` / `CMD_MAP` / `build_request`（history 只记 `strokePoints` 数量）同步 |
+| `host/intents.py` | `replay_args()` 支持 `path` / `circle` / `scroll.pan`；圆半径按**宽度**换算到两轴，避免被拉成椭圆 |
+| `scripts/g-probe.py`（新） | 130/130 离线守卫：固件↔宿主常量同源、HID 描述符 AC Pan、静态源码守卫、几何守恒、预算拒绝、intent 归一化、录制型 mock session 验证命令序列与「失败注入后仍 release」 |
+| `scripts/g-stroke-smoke.py`（新） | 真机 29/29：双轴 scroll（含边界 / clamp / 默认 0）、path 2 段、circle 36/8 段、非法参数拒绝、intent dry-run、history、HID 与 bond 保持；`--capture` 存前后 PNG |
+| `p1/p1b/p1c/e6` 等 5 处 | 工具数硬断言 24 → 26；`p1-probe.py` 补 7 条 G 契约断言（54 → 61/61） |
+
+**关键设计约束**：固件 `movePaced()` 把一条 `move` 匀速走成直线，因此多边形
+每条边**必须是一条独立命令**（合并会让圆退化成弦）。这导致默认 36 段圆 =
+36 条 `move`，原先设想的 `STROKE_MAX_COMMANDS=48` / `CIRCLE_MAX_SEGMENTS=120`
+自相矛盾；最终定为 64 条命令 / 48 段 / 6000 报告。坐标夹到物理屏幕内，
+长边**拆分而不 clamp**（clamp 会静默压扁图形），整数 HID 端点保证总位移精确。
+
+**验证**：
+
+| 检查 | 结果 |
+|---|---|
+| `py_compile host/*.py scripts/*.py` | PASS |
+| `p1` / `p1b` / `p1c` / `p0-89` / `e-probe` / `e9 --offline` / 向量 | **61/61 · 73/73 · 56/56 · 81/81 · 84/84 · 11/11 · 20/20** |
+| `g-probe.py` | **130/130** |
+| `g-stroke-smoke.py --transport mock` | **25/25**（离线契约，不连真机） |
+| `g-stroke-smoke.py --transport ble` | 真机 **29/29**（PHY110 / 1080×2376、HID Mouse+Keyboard、`le_encrypted:T`） |
+| 真机前后截图 | 开发者「指针位置」叠加层记录 `dX: -400.2` 与蓝色鼠标轨迹线，主屏由第一页翻到第二页 —— 横向 pan 与按住拖动均真实发生 |
+
+**本轮踩坑**：
+
+1. 无线 adb `192.168.1.102:5555` 变 `offline`，`adb reconnect offline` 后
+   USB 设备 `b7b4efb5` 上线；真机判据与设备无关，无需改代码。
+2. 首次真机 `scroll` 的 `home` 遇 8 s 超时，返回 `command NOT replayed --
+   retry`（冷启动链路抖动；`home` 固件实测仅 ~0.5 s）。给 smoke 加
+   `tool_retry()`：轮询本地 `link_status` 恢复后重试，与 E7 同一套路；
+   第二次完整跑即不再触发。
+3. 守卫误报三次：`integer()` 的 clamp 语义把 intent `r=0` 变 1（改为显式
+   拒绝）、断言把「定位起点的 move」当成笔画 move（改为检查 press 前的
+   `home`+锚点 move）、`ceil()` 使 step=1 不是严格 2 倍（改为容差断言）。
+
+### 回归状态（G 组后）
+
+离线全绿、真机 `g-stroke-smoke 29/29`；工作区按「代码 + 脚本」与「文档」
+两个小步提交。**仍待做**：C 组（`setup-tools.py` / `doctor.py`）、F 组
+（CHANGELOG / tag）、E7 的 `--screen-cycle` / `--dual-drop` 人工配合段，
+以及 P0-7 完整 verdict 择机补跑。

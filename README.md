@@ -34,18 +34,19 @@ host/                  单一 Python 电脑侧运行时（P1 + P1-enhanced）
   session.py           ble（加密 CLI）/ plain（明文）/ mock 三种会话
   frame_source.py      scrcpy 最新帧优先，adb exec-out screencap -p 回退
   pointer.py           Home-to-Target 相对鼠标换算与 aim 二次修正
-  actions.py           12 个设备工具 → 固件命令 DSL（含 paste_text）
+  actions.py           14 个设备工具 → 固件命令 DSL（含 paste_text / path / circle）
   validate.py          P0-9 统一边界校验（有限数值 / 控制字符 / 长度 / intent step）
+  strokes.py           G 组笔画纯数学：像素折线 → press + N 条原子 move + release
   scrcpy.py            scrcpy-server v3.3.1 + ffmpeg 解码 + SET_CLIPBOARD
   intents.py           intent_* 写入端、原子落盘、0-1000 屏幕单位 replay
   link_worker.py       全新 Python 子进程里的真实 BLE 链路（绕开 WinRT abort）
   resilience.py        daemon 侧自动重连；被中断的设备命令不自动 replay
   calibration_health.py E8 标定漂移/过期/换机换分辨率告警（只读，基线存 AGENT_HOME）
   hogp_guard.py        E9 Windows HOGP 接管自动检测与中文处置建议
-  daemon.py            MCP JSON-RPC 2.0 over stdio，24 工具（12 设备 + 12 本地）
+  daemon.py            MCP JSON-RPC 2.0 over stdio，26 工具（14 设备 + 12 本地）
   __main__.py          python -m host 入口
   README.md            模块说明、运行方式、验证状态
-scripts/               P0 真机取证 + P1 离线/真机回归 + E 组 smoke/压力/诊断脚本（全部可复现）
+scripts/               P0 真机取证 + P1/E/G 组离线守卫与真机 smoke（全部可复现）
 docs/                  协议、P0 实测报告、清单、标定数据、上游协议原文、Agent 规则
 tools/                 截图证据 p0-captures/、adb、scrcpy-server、ffmpeg（多为 gitignore）
 ```
@@ -55,11 +56,12 @@ tools/                 截图证据 p0-captures/、adb、scrcpy-server、ffmpeg�
 ```bash
 pip install -r requirements.txt                              # bleak / cryptography / pyserial / Pillow
 python -m host.cli_client --vectors docs/upstream-cli-vectors.json   # 20/20 上游黄金向量
-python scripts/p1-probe.py                               # P1 离线契约自检，54/54
+python scripts/p1-probe.py                               # P1 离线契约自检，61/61
 python scripts/p1b-probe.py                              # 第一批增强离线自检，73/73
 python scripts/p1c-probe.py                              # 第二批增强离线自检，56/56
 python scripts/p0-89-probe.py                            # 固件断连安全/边界/2.x 迁移离线自检，81/81
 python scripts/e-probe.py                                # E 组离线守卫（E6/E7/E8/E9），84/84
+python scripts/g-probe.py                                # G 组离线守卫（双轴 scroll + path/circle），130/130
 python scripts/e9-hogp-check.py --offline                # E9 HOGP 诊断纯函数自检，11/11
 python -m host                                           # 启动 MCP server（默认 ble 加密通道）
 
@@ -74,6 +76,8 @@ python -m host.calibration_health                        # E8 真机标定健康
 python scripts/e6-tools-smoke.py                         # E6 真机工具端到端（intent/中文长文本/多行/video），56/56
 python scripts/e7-link-stress.py --rounds 3              # E7 真机断连压力（3 轮重连 + bond 保持），32/32
 python scripts/e9-hogp-check.py --transport ble          # E9 真机只读 GATT 诊断
+python scripts/g-stroke-smoke.py --transport ble        # G 组真机双轴 scroll + path/circle，29/29
+python scripts/g-stroke-smoke.py --capture /tmp/g       #  附前后截图（指针位置叠加层可见轨迹）
 
 cd firmware
 python -m platformio run                                  # espressif32 8.0.0 / NimBLE 2.6.0，RAM 12.4% / Flash 50.4%
@@ -106,7 +110,7 @@ python -m platformio run -t upload                        # COM7
 
 ## P1 已实现（纯 Python host 运行时）
 
-`python -m host` 启动 MCP server over stdio，暴露 **24 个工具（12 设备 + 12 本地）**，契约见 `docs/daemon-protocol.md`、Agent 策略见 `docs/agent-rules.md`。
+`python -m host` 启动 MCP server over stdio，暴露 **26 个工具（14 设备 + 12 本地）**，契约见 `docs/daemon-protocol.md`、Agent 策略见 `docs/agent-rules.md`。
 
 - **链路**：`ble`（默认，`...0010` 加密 CLI，首次 PAIR 后 K 落盘、重连只 HELLO）/ `plain`（`...0000` 明文调试）/ `mock`（离线）。
 - **眼睛**：`scrcpy-server v3.3.1` 以 `raw_stream=true` 输出裸 Annex-B H.264，`ffmpeg` 解码后只保留最新帧；`screenshot` 优先读内存里的帧（实测 ~0 ms），无新鲜帧或分辨率不符才回退 `adb exec-out screencap -p`（实测 539–2422 ms）。`max_size=0` 保持 1080×2376 物理像素，与标定坐标严格对齐。`video_status` 报告流水线健康度。
@@ -116,14 +120,15 @@ python -m platformio run -t upload                        # COM7
 - **`intent_*` 写入端**：`intent_save` / `intent_delete` / `intent_run` / `intent_export` / `intent_import`，原子写 `intents.json`，步骤用 0-1000 屏幕单位、保存时即校验。
 - **P0-9 边界**：`host/validate.py` 统一拒绝 NaN/Inf、控制字符、命令注入、超长文本、非法 intent step，并在发往固件前做最终长度/控制字符检查。
 - **E 组真机覆盖（2026-11-28）**：`paste_text` 支持中文长文本与**多行**（剪贴板是二进制长度前缀消息，LF/TAB/CR 合法；`type_text` 仍严格拒绝所有控制字符）；`intent_*` / `video_status` 有真机端到端 smoke；断连压力 3 轮 + bond 长期保持；标定漂移/过期/换机换分辨率自动告警；Windows HOGP 接管自动检测并给出「忘记设备 / 独立 dongle」建议。
+- **G 组上游对齐（2026-11-29，纯 host 侧、未重新烧录）**：`scroll` 补齐**横向 AC Pan**（`amount` 纵向 wheel lines + `pan` 横向，各 −127…127；固件 `scroll V H` 一直是双参数，只是 host 写死 H=0）；新增 `path` / `circle` 连续笔画工具，把像素折线 / 圆离散成 `press` + N 条原子 `move` + `release`。上游 iOS Actor 的 `path` / `circle` 只存在于 App 层、固件命令表里没有，故在电脑侧做同样的翻译；`host/strokes.py` 负责几何与固件报告预算（单 move ≤1200 报告 / |dx,dy| ≤4096，长边自动拆分且整数端点守恒），`press` / `release` 在 `try/finally` 里配对。两者也都能作为 `intent` step 保存与 replay。
 
-### 全量回归（2026-11-28 E 组后）
+### 全量回归（2026-11-29 G 组后）
 
 | 检查 | 结果 |
 |---|---|
 | `py_compile host/*.py scripts/*.py` | PASS |
-| `p1-probe.py` / `p1b-probe.py` / `p1c-probe.py` / `p0-89-probe.py` | **54/54 · 73/73 · 56/56 · 81/81** |
-| `e-probe.py` / `e9-hogp-check.py --offline` | **84/84 · 11/11** |
+| `p1-probe.py` / `p1b-probe.py` / `p1c-probe.py` / `p0-89-probe.py` | **61/61 · 73/73 · 56/56 · 81/81** |
+| `e-probe.py` / `g-probe.py` / `e9-hogp-check.py --offline` | **84/84 · 130/130 · 11/11** |
 | 上游 CLI 黄金向量 | **20/20** |
 | `p1-smoke.py --transport plain --with-actions` | 真机 PASS（`fw 0.1.0`、1080×2376 非 mock PNG、k 实测 2.02067） |
 | `p1-reconnect-smoke.py` | **10/10**，worker PID 两次变化、`reconnects>=1`，daemon 不重启 |
@@ -132,6 +137,7 @@ python -m platformio run -t upload                        # COM7
 | `e7-link-stress.py --rounds 3` | 真机 **32/32**：3 轮 kill worker 全部自动恢复、bond 与 HID 保持、观测到 `peers=2` |
 | `e9-hogp-check.py --transport ble` | 真机 GATT 完整（20 个服务/特征），`takeover=false` |
 | `python -m host.calibration_health` | 真机 PHY110 / 1080×2376，基线落 `calibration-meta.json`，`recalibrate=false` |
+| `g-stroke-smoke.py --transport ble` | 真机 **29/29**：双轴 scroll（含 pan 边界/clamp/默认 0）、`path` 3 点 2 段、`circle` 36/8 段、非法参数拒绝、intent dry-run、history 记录、HID 与 bond 全程保持；前后截图可见指针位置叠加层 `dX: -400.2` 与鼠标轨迹 |
 | `firmware/ python -m platformio run` | **SUCCESS**（espressif32 8.0.0 / core 3.3.12 / NimBLE 2.6.0 / GCC 14.2 / esptool 5.4.0），RAM 12.4% / Flash 50.4%（660,084 B），`-Wall` 零警告 |
 
 模块细节与运行方式见 `host/README.md`。
@@ -144,10 +150,13 @@ python -m platformio run -t upload                        # COM7
 - **ffmpeg 已固化**：`tools/ffmpeg/ffmpeg.exe` 为静态单文件 ffmpeg 9.0.2（H.264 解码 + MJPEG 编码），不再依赖剪映安装目录。
 - **`unpair` 语义已拆分**：新增 `unpair-cli` 只清 CLI 配对、保留 Android HOGP bond；`scripts/p0-7-cli.py` 改用它，跑完回归 Android 自动重连、无需手动重新配对。原 `unpair` 仍为「清所有 bond + CLI 配对」，保持上游语义。
 - **E 组已完成（2026-11-28 真机验证）**：E6 工具端到端 56/56、E7 断连压力 32/32、E8 标定健康（漂移/过期/换机换分辨率告警，基线存 `%APPDATA%/androidagent/calibration-meta.json`，**不覆盖** `docs/calibration-*`）、E9 HOGP 接管自动检测（真机 GATT 完整、无误报）；离线守卫 `e-probe.py` 84/84。E7 的 `--screen-cycle` / `--dual-drop` 需人工配合熄屏/关蓝牙，脚本与判据已备好。
+- **G 组已完成（2026-11-29 真机验证）**：只改电脑侧 Python，**没有动固件、没有重新烧录**，`unpair` 语义 / bond / CLI 密钥 / 双 central 全程保持。`scroll` 双轴、`path` / `circle` 连续笔画、`intent` step 与 `history` 全通；离线 `g-probe.py` 130/130、真机 `g-stroke-smoke.py` 29/29。真机前后截图（临时目录，不入库）里开发者「指针位置」叠加层记录了 `dX: -400.2` 与蓝色鼠标轨迹线。
 
 ## 已知边界
 
-FLAG_SECURE 页面黑屏（GPU 级限制）、相对鼠标需标定、小目标用多次逼近、HID 键盘仅 ASCII（中文/多行走 `paste_text` 剪贴板方案）。禁用粘贴的 App（密码框、主屏）会收到剪贴板 DATA 但 `Ctrl+V` 不插入文本，属预期；`type_text` 仍 ASCII-only。详见 `firmware/README.md`、`docs/regression-2026-11-28.md`。
+FLAG_SECURE 页面黑屏（GPU 级限制）、相对鼠标需标定、小目标用多次逼近、HID 键盘仅 ASCII（中文/多行走 `paste_text` 剪贴板方案）。禁用粘贴的 App（密码框、主屏）会收到剪贴板 DATA 但 `Ctrl+V` 不插入文本，属预期；`type_text` 仍 ASCII-only。
+
+**笔画边界**：`path` 最多 20 点、`circle` 8–48 段（默认 36）；单条笔画最多 64 条 `move` 命令 / 6000 个 HID 报告，超长路径会被拒绝而不是静默截断；坐标被夹到物理屏幕内（超出屏幕的圆会被裁到边界）；每条多边形边必须独立成一条 `move`（固件把一条 move 走成直线，合并会把圆退化成弦）；按住左键期间若 BLE 断连，固件 P0-8 会释放所有按键。精度依赖正式标定 `k=2.038`，`--quick` 的自检值不可用于画准。详见 `firmware/README.md`、`docs/regression-2026-11-28.md`。
 
 ## 许可证与署名
 

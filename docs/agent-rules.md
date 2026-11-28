@@ -7,9 +7,9 @@ description: See and drive a real Android phone through an ESP32 BLE HID board (
 
 `androidagent` is an MCP server on this computer. A small ESP32 board is a **real Bluetooth mouse and keyboard** paired with the Android phone; screenshots come from scrcpy over ADB. Every action is a hardware HID event — nothing is injected with `adb shell input`.
 
-Every command returns JSON. There are 24 MCP tools:
+Every command returns JSON. There are 26 MCP tools:
 
-- **Device (12)**: `screenshot`, `tap`, `longpress`, `swipe`, `type_text`, `paste_text`, `press_key`, `press_button`, `scroll`, `device_info`, `calibrate`, `wake`.
+- **Device (14)**: `screenshot`, `tap`, `longpress`, `swipe`, `type_text`, `paste_text`, `press_key`, `press_button`, `scroll`, `path`, `circle`, `device_info`, `calibrate`, `wake`.
 - **Local (12)**: `history_show`, `intent_list`, `intent_show`, `intent_save`, `intent_delete`, `intent_run`, `intent_export`, `intent_import`, `link_status`, `video_status`, `memory_recall`, `memory_add`.
 
 ## The loop
@@ -22,7 +22,8 @@ Every command returns JSON. There are 24 MCP tools:
    - `swipe x1 y1 x2 y2` (scroll a list: swipe up from lower to upper middle)
    - `type_text "hello"` (ASCII only), `paste_text "中文 / Unicode"` (clipboard data + BLE HID Ctrl+V), `press_key "enter"`, `press_key "ctrl+a"`
    - `press_button HOME | BACK | RECENTS | APP_SWITCH` — HOME/BACK 走 Consumer Control，RECENTS 走键盘 Alt+Tab（无标准 HID usage，ColorOS 16 已实测）；不要拿 `press_key esc` 当返回键（ESC 只会关闭对话框）
-   - `scroll x y amount` (positive = down)
+   - `scroll x y amount [pan]` — `amount` = vertical wheel lines, `pan` = horizontal AC Pan (both -127..127, positive = down / right)
+   - `path points:[[x,y], ...]` (2-20 points, one continuous held-button stroke), `circle x y r [segments]` (default 36) — for drawing / signatures / gestures that need a continuous stroke rather than discrete taps; accuracy depends on the formal calibration `k=2.038`
    - `wake` — 点亮熄屏的手机（`REL_X +1/-1` 净零位移，不点击、不导航、指针不移动）
 4. `screenshot` again and check the result before the next step. **Never chain several taps blind.**
 
@@ -46,7 +47,7 @@ If a tap returns `changed: false` or a `landed` coordinate that differs from the
 ## Save what worked
 
 1. `history_show` — the run's recorded actions.
-2. `intent_list` / `intent_show` / `intent_save` — saved task recipes; steps use 0-1000 screen units, convert to pixels with `x * width / 1000`. `intent_save` validates steps at save time (action whitelist, coordinates, control characters, length).
+2. `intent_list` / `intent_show` / `intent_save` — saved task recipes; steps use 0-1000 screen units, convert to pixels with `x * width / 1000`. `intent_save` validates steps at save time (action whitelist, coordinates, control characters, length). Steps may also be `path` (2-20 `[x,y]` unit pairs), `circle` (`x y r segments`) or `scroll` with `pan`; a circle's `r` is in X units on both axes so it stays round.
 3. `intent_run` replays a recipe; `intent_export` / `intent_import` move recipes between machines. Follow recorded steps as references, not blindly: screenshot after each and compare. On a mismatch, drop the script and continue with the normal loop.
 
 ## Errors to act on
@@ -63,3 +64,4 @@ If a tap returns `changed: false` or a `landed` coordinate that differs from the
 - No adb injection is used for actions, by design. No app install/launch, no power button. A **data-only clipboard bridge** exists (`paste_text` writes clipboard bytes via scrcpy control channel; the paste key still comes from BLE HID). VOLUP/VOLDN exist via `press_button` but **are not wake keys** (measured on ColorOS 16); use `wake` to light a sleeping screen.
 - Screenshots come over ADB: USB debugging (or Wi-Fi ADB) must be on. scrcpy keeps only the latest decoded frame in memory, so `screenshot` is effectively a 0 ms read; the `screencap` fallback costs ~0.5–2.5 s per frame. `max_size=0` keeps 1080×2376 physical pixels — never scale, or tap coordinates will silently mis-aim.
 - Coordinates are approximate until calibration has learned this phone's mouse acceleration curve. Prefer `aim: true` on small targets.
+- `path` / `circle` are **relative-mouse strokes**, not absolute touch: they hold the left button and walk a polyline of atomic `move` reports. Max 20 points / 48 circle segments per stroke; points outside the screen are clamped to the edge; a stroke longer than 64 move commands or 6000 HID reports is refused (not truncated). A dropped BLE link releases the held button on the board (P0-8).

@@ -5,7 +5,7 @@
 > 继续有效**（`host/daemon.py` 的 `build_request()` 保留同一契约，`scripts/p1-probe.py`
 > 对此做断言）；文中提到的 `tcp` / `unix` 传输与 Go `server.go` 改造属历史背景。
 >
-> **P1-enhanced 更新**：当前 `TOOLS` 为 **24 个（12 设备 + 12 本地）**，新增
+> **P1-enhanced 更新（当时状态）**：当时 `TOOLS` 为 **24 个（12 设备 + 12 本地）**，新增
 > `paste_text`、`video_status`、`link_status` 与 `intent_save` / `intent_delete` /
 > `intent_run` / `intent_export` / `intent_import`。所有外部参数先过
 > `host/validate.py`（P0-9）；真实 BLE 链路跑在 `host/link_worker.py` 的全新子进程里，
@@ -21,6 +21,13 @@
 > 失败信息附带中文处置建议。新增的离线守卫是 `scripts/e-probe.py`（84/84），
 > 真机 smoke 是 `e6-tools-smoke.py`（56/56）、`e7-link-stress.py`（32/32）、
 > `e9-hogp-check.py`。
+>
+> **G 组更新（2026-11-29）**：`TOOLS` 变为 **26 个（14 设备 + 12 本地）**，
+> 新增 `path` / `circle` 连续笔画工具；`scroll` 新增 `pan` 参数（横向 AC Pan，
+> 与纵向 Wheel 同报一帧）。固件未改、未重新烧录：上游 Actor 的 `path`/`circle`
+> 只存在于 App 层，host 侧 `strokes.py` 把它们离散成 `press` + N 条原子 `move`
+> + `release`。离线守卫 `scripts/g-probe.py`（130/130），真机 smoke
+> `scripts/g-stroke-smoke.py --transport ble`（29/29）。
 
 ## 传输
 
@@ -44,6 +51,10 @@ Go 侧需改造 `internal/daemon/server.go` 的 `net.Listen("unix", path)`，增
 | `format` / `quality` / `scale` / `max_size` | | screenshot 参数 |
 | `aim` | boolean? | 点击前定位并修正指针 |
 | `count` | number? | 连续点击次数 |
+| `pan` | number? | `scroll` 横向 AC Pan，−127–127（`build_request` 记录为 `pan`） |
+| `r` | number? | `circle` 像素半径 |
+| `strokePoints` | number? | `path` 的点数（history 只记数量，不整条落盘） |
+| `step` / `segments` | number? | 笔画的 HID step / 圆采样段数 |
 
 ## Response（Go `daemon.Response`）
 
@@ -75,7 +86,9 @@ MCP `tools/call(screenshot)` 会把它转成 `{type:"image", data, mimeType}` + 
 | `paste_text` | `paste` | `text` 为 UTF-8；scrcpy `SET_CLIPBOARD` 写剪贴板数据（`paste=0`），再由 BLE HID `Ctrl+V` 粘贴。**adb 不注入输入** |
 | `press_key` | `keys` | `text` |
 | `press_button` | `button` | `text`: HOME / BACK / RECENTS / APP_SWITCH / VOLUP / VOLDN / MUTE / PLAYPAUSE |
-| `scroll` | `scroll` | **[daemon 扩展]** `pts:[x,y]`, `text=<amount>`，范围 −127–127 |
+| `scroll` | `scroll` | **[daemon 扩展]** `pts:[x,y]`, `text=<amount>`（纵向 Wheel lines）、`pan=<h>`（横向 AC Pan），各 −127–127；固件命令 `scroll V H` |
+| `path` | `path` | **[G 组新增]** `strokePoints=<2..20>`，像素点列；host 翻译成 `press` + N×`move dx dy step` + `release`（每条边独立，长边按预算拆分） |
+| `circle` | `circle` | **[G 组新增]** `pts:[cx,cy]`、`r`（像素半径）、`segments`（8–48，默认 36）；闭合多边形，同样走 held-button stroke |
 | `device_info` | `info` | 需精简字段（见 PORTING.md §3） |
 | `calibrate` | `calibrate` | 复用上游实现 |
 | `wake` | `wake` | `REL_X +1/-1` 净零双报告，熄屏唤醒 |

@@ -125,6 +125,17 @@ aad    = 前 5 字节 (type + ctr)
 > `flick` 在参数校验通过后才按下鼠标，非法参数不会退化成一次点击。
 > 命令行本身拒绝控制字符与 ≥256 字节的输入。电脑侧 `host/validate.py`
 > 在发往固件前做同源校验。
+>
+> **G 组（2026-11-29）：`path` / `circle` 不是固件命令**。上游
+> `esp32-iphone-agent` 的 `path X1 Y1 …` / `circle X Y R` 只出现在 iOS App 的
+> Actor prompt 中，固件 `run()` 命令表没有它们，直接下发会回
+> `err unknown command`。电脑侧 `host/strokes.py` 把像素折线 / 圆离散为
+> `press` → 若干条 `move DX DY [SPEED]` → `release`：每条多边形边必须是一条
+> 独立 `move`（`movePaced()` 把单条 move 匀速走成直线，合并相邻边会把圆退化
+> 成弦）；长边按上面的 1200 报告 / 4096 单位上限拆分，整数端点保证总位移守恒；
+> `press` / `release` 在 `try/finally` 配对，链路断开由固件 P0-8 兜底释放。
+> `scroll V H` 的两个参数也自此在 MCP 层完整暴露（`amount` 纵向 +
+> `pan` 横向）。固件无需改动、无需重新烧录。
 
 ### 键盘
 

@@ -8,11 +8,12 @@
 pip install -r requirements.txt
 python -m host                                      # MCP server over stdio，默认 transport=ble
 ANDROID_AGENT_TRANSPORT=mock python -m host         # 离线契约自检
-python scripts/p1-probe.py                           # 54/54 离线断言（含真实 stdio 往返）
+python scripts/p1-probe.py                           # 61/61 离线断言（含真实 stdio 往返 + 26 工具）
 python scripts/p1b-probe.py                          # 73/73 第一批增强断言
 python scripts/p1c-probe.py                          # 56/56 第二批增强断言
 python scripts/p0-89-probe.py                        # 81/81 固件断连安全/边界/2.x 迁移断言
 python scripts/e-probe.py                            # 84/84 E 组离线守卫（E6/E7/E8/E9）
+python scripts/g-probe.py                            # 130/130 G 组离线守卫（双轴 scroll + path/circle）
 python scripts/p1-smoke.py --transport plain --with-actions   # 真机无副作用 smoke
 python scripts/p1-reconnect-smoke.py                 # 真机：杀 worker 后 daemon 自动重连
 python scripts/scrcpy-smoke.py                       # 真机：低延迟取帧 + 中文剪贴板
@@ -21,6 +22,8 @@ python scripts/e7-link-stress.py --rounds 3          # 真机：断连压力 3 �
 python scripts/e9-hogp-check.py --offline            # E9 诊断纯函数自检，11/11
 python scripts/e9-hogp-check.py --transport ble      # 真机只读 GATT/HOGP 诊断
 python -m host.calibration_health                    # E8 真机标定健康（只读）
+python scripts/g-stroke-smoke.py --transport ble     # 真机：双轴 scroll + path/circle 笔画，29/29
+python scripts/g-stroke-smoke.py --transport mock    # 离线契约（不连真机），25/25
 ```
 
 `ANDROID_AGENT_TRANSPORT`：`ble`（默认，`...0010` 加密 CLI）/ `plain`（`...0000` 明文调试，无需 PAIR 窗口）/ `mock`（离线）。
@@ -45,27 +48,35 @@ python -m host.calibration_health                    # E8 真机标定健康（�
 | `frame_source.py` | **scrcpy 最新帧优先**，`adb exec-out screencap -p` 回退；`hoveringPointers` 实时光标、黑屏/AOD 检测 | `scripts/calibrate.py` |
 | `scrcpy.py` | scrcpy-server v3.3.1（`raw_stream=true` 裸 Annex-B H.264）+ ffmpeg 解码 + 最新帧缓存 + `SET_CLIPBOARD` | scrcpy v3.3.1 源码 + 真机 22/22 |
 | `pointer.py` | Home-to-Target 换算（`d=k·N+b` 反解）、`aim` 二次修正，纯函数可离线断言 | `docs/calibration.md` |
-| `actions.py` | 12 个设备工具 → 固件命令 DSL；`paste_text` 中文/Unicode；HOME/BACK/RECENTS 策略 | `docs/protocol.md`、`docs/p0-6-key-matrix.csv` |
+| `actions.py` | 14 个设备工具 → 固件命令 DSL；`paste_text` 中文/Unicode；`path`/`circle` 连续笔画；HOME/BACK/RECENTS 策略 | `docs/protocol.md`、`docs/p0-6-key-matrix.csv` |
 | `validate.py` | P0-9 统一边界：有限数值、类型、clamp、控制字符、命令长度、key combo、intent step、密钥/验证码拒绝 | `docs/daemon-protocol.md` |
+| `strokes.py` | G：像素折线/圆 → 预算安全的整数 HID `move` 序列（长边拆分、位移守恒、闭合圆）；纯函数无 I/O | `firmware/src/config.h`、`host/config.py` |
 | `intents.py` | `intent_*` 写入端：原子写 `intents.json`、0-1000 屏幕单位 replay、导入导出 | — |
 | `link_worker.py` | 全新 Python 子进程里跑真实 bleak/GATT 链路；K / client_id 只经 stdin，不落盘 | P0-7 WinRT abort 规避 |
 | `resilience.py` | daemon 侧自动重连 facade：`REPLAY=False`，被中断的命令返回 `command NOT replayed -- retry` | — |
 | `calibration_health.py` | E8：漂移分级（ok/warn/drift）、30 天复标、换机/换分辨率检测；只读 adb，基线写 `AGENT_HOME/calibration-meta.json`，不碰 `docs/calibration-*` | `docs/calibration.md` |
 | `hogp_guard.py` | E9：从 GATT 服务/特征 UUID 判定 Windows HOGP 接管，失败时给出「忘记设备 / 独立 dongle」中文建议；纯函数可离线断言 | `docs/p0-findings.md` |
-| `daemon.py` | MCP JSON-RPC 2.0 over stdio，**24 工具（12 设备 + 12 本地）**，stdout 只出 JSON-RPC | `docs/daemon-protocol.md`、`docs/agent-rules.md` |
+| `daemon.py` | MCP JSON-RPC 2.0 over stdio，**26 工具（14 设备 + 12 本地）**，stdout 只出 JSON-RPC | `docs/daemon-protocol.md`、`docs/agent-rules.md` |
 | `__main__.py` | `python -m host` 入口 | — |
 
-### 24 个工具
+### 26 个工具
 
-- **设备（12）**：`screenshot`、`tap`、`longpress`、`swipe`、`type_text`、`paste_text`、`press_key`、`press_button`、`scroll`、`device_info`、`calibrate`、`wake`。
+- **设备（14）**：`screenshot`、`tap`、`longpress`、`swipe`、`type_text`、`paste_text`、`press_key`、`press_button`、`scroll`、`path`、`circle`、`device_info`、`calibrate`、`wake`。
 - **本地（12）**：`history_show`、`intent_list`、`intent_show`、`intent_save`、`intent_delete`、`intent_run`、`intent_export`、`intent_import`、`link_status`、`video_status`、`memory_recall`、`memory_add`。
 
-E 组新增的返回字段（不改变 24 工具数量）：
+E 组新增的返回字段（不改变工具数量）：
 
 - `paste_text`：新增 `lines`；`V.clipboard_text()` 允许 LF/TAB/CR（剪贴板是二进制长度前缀消息），仍拒绝 NUL/ESC/DEL/C1 与超长。`type_text` 继续用严格的 `V.text_safety()`（拒绝所有控制字符，ASCII-only）。
 - `device_info`：新增 `calibration`（E8 健康评估）；`calibrate`：新增 `health`（把实测 k 一并评估）。
 - `video_status`：新增 `sourceResolution` / `resolutionMismatch` / `calibrationHint`，视频源分辨率与标定不符时不再静默缩放而不提示。
 - 连接阶段：E9 在 GATT 缺 `...0010` / `0011/0012/0013` 时中止并给出可操作建议；连接超时/扫描失败的错误信息也附带提示。
+
+G 组新增 / 扩展（2026-11-29，+2 设备工具 → 26）：
+
+- `scroll` 新增 `pan` 参数：`amount`（纵向 Wheel，lines）与 `pan`（横向 AC Pan）各 −127…127，一次 HID 报告同时送出；返回 `pan` / `axes`。固件 `scroll V H` 从 P0 起就是双参数，改动只在 host 侧（`actions.py` 原本写死 H=0）。
+- `path`（2–20 个像素点）与 `circle`（圆心 + 像素半径 + 8–48 段）：`host/strokes.py` 把折线离散成 `press` + N 条 `move dx dy step` + `release`，返回 `segments` / `reports` / `samplePoints`。**每条多边形边必须是一条独立 move**（固件把单条 move 走成直线，合并会让圆退化成弦）；长边按 `MOVE_MAX_REPORTS=1200` / `MOVE_MAX_UNITS=4096` 自动拆分，整数端点保证位移守恒。
+- 安全：`press` / `release` 在 `try/finally` 配对，某条 `move` 失败也不会让手机一直按住左键；链路断开时固件 P0-8 会兜底释放。单条笔画上限 64 条 move / 6000 报告。
+- `intent` step 新增 `path` / `circle`（0–1000 屏幕单位），`scroll` step 新增 `pan`；`replay_args()` 把半径按宽度换算到两个轴，保证圆不被拉成椭圆。`history` 只记录 `strokePoints` 数量而不是整条点列。
 
 ## 设计约束
 
@@ -80,16 +91,18 @@ E 组新增的返回字段（不改变 24 工具数量）：
 - **stdout 纯净**：JSON-RPC 只走 stdout，所有日志走 stderr；请求串行处理，保证截图一定跟在前面的 tap 之后。
 - **两套文本策略**：进固件命令行的文本（`type_text`）拒绝所有控制字符；进剪贴板的数据（`paste_text`）保留 LF/TAB/CR，因为 scrcpy `SET_CLIPBOARD` 自带 4 字节长度前缀、不经过 256 字节命令行解析器。
 - **正式口径 ≠ quick 自检**：`k=2.03973` 是 STEP=2 正式标定（R²=0.999986）；`calibrate.py --quick` 的 k≈2.15 是不同 SPEED 的链路自检值，E8 只给 warn 不判失败，正式复标用 `scripts/calibrate-focus.py`。
-- **WINRT ACL 冷却**：刚断开的 BLE 链路在 Windows 上需数秒释放；E6/E7 smoke 启动 daemon 失败会自动冷却 8 s 重试，重连则轮询 `link_status` 而非固定 sleep。
+- **WINRT ACL 冷却**：刚断开的 BLE 链路在 Windows 上需数秒释放；E6/E7/G smoke 启动 daemon 失败会自动冷却 8 s 重试，被 `NOT replayed -- retry` 打断的命令轮询 `link_status` 恢复后重试，而不是固定 sleep。
+- **笔画必须逐边下达**：固件 `movePaced()` 把一条 move 匀速走成直线，因此 `circle` 的每条边都是独立命令；`STROKE_MAX_COMMANDS=64` 必须 ≥ `CIRCLE_MAX_SEGMENTS+1`，否则默认 36 段圆会被预算误杀。超屏坐标夹到物理边界，长边拆分而不 clamp（clamp 会静默压扁图形）。
 
 ## 验证状态
 
-- `p1-probe.py` **54/54**、`p1b-probe.py` **73/73**、`p1c-probe.py` **56/56**、`p0-89-probe.py` **81/81** —— MCP 信封、24 工具、指针数学对齐 P0 标定、`build_request` 契约形状、真实 `python -m host` stdio 子进程往返、intent 原子写、自动重连策略、SET_CLIPBOARD 线格式、FrameSource 回退、固件断连/边界守卫，以及 espressif32 8.0.0 / NimBLE 2.6.0 迁移守卫。
+- `p1-probe.py` **61/61**、`p1b-probe.py` **73/73**、`p1c-probe.py` **56/56**、`p0-89-probe.py` **81/81** —— MCP 信封、26 工具、双轴 scroll / path / circle 契约、指针数学对齐 P0 标定、`build_request` 契约形状、真实 `python -m host` stdio 子进程往返、intent 原子写、自动重连策略、SET_CLIPBOARD 线格式、FrameSource 回退、固件断连/边界守卫，以及 espressif32 8.0.0 / NimBLE 2.6.0 迁移守卫。
 - `p1-smoke.py --transport plain --with-actions` **真机 PASS** —— `device_info` 读到 `fw 0.1.0` / `diag sent=961`，`screenshot` 为 1080×2376 非 mock PNG，`calibrate` 实测 k=2.02067（Δ=0.019），`wake` / `press_button HOME` 正确映射到固件命令。
 - `p1-reconnect-smoke.py` **10/10** —— 杀掉 worker 后 daemon 自动拉起全新子进程，worker PID 两次变化、`reconnects>=1`，daemon 本身不重启。
 - `scrcpy-smoke.py` **22/22** —— 1080×2376 帧持续解码，`FrameSource.capture()` 命中 `scrcpy` 且 <150 ms，live 0.0 ms vs `screencap` 539.4 ms，`SET_CLIPBOARD` 写入中文后设备日志出现 `Device clipboard set`。
 - smoke 时手机处于 `Dozing`，`screenshot` 正确返回 `screenOff=true`；随后 `wake` 使 `mLastWakeTime` 更新，屏幕点亮后按超时自动熄灭，闭环成立。
 - **E 组（2026-11-28 真机）**：`e6-tools-smoke.py` **56/56**（中文短/长文本、多行、emoji、NUL/超长拒绝、`intent_*` 全流程、`video_status`、`history_show`、scrcpy 日志 `Device clipboard set`）；`e7-link-stress.py --rounds 3` **32/32**（3 轮 kill worker 自动恢复、新 PID、`reconnects=3`、bond 与 HID 保持、一次观测到 `peers=2`）；`e9-hogp-check.py --transport ble` 真机 20 个服务/特征完整、`takeover=false`；`python -m host.calibration_health` 探测 PHY110 / 1080×2376 并写入基线。离线 `e-probe.py` **84/84**、`e9-hogp-check.py --offline` **11/11**。
+- **G 组（2026-11-29 真机）**：`g-probe.py` 离线 **130/130**（固件/宿主预算同源、HID 描述符 AC Pan、命令序列录制、失败注入后仍 release、几何守恒、越界拒绝、intent 归一化）；`g-stroke-smoke.py --transport ble` 真机 **29/29**（双轴 scroll 含 pan 边界/clamp/默认 0、path 2 段、circle 36/8 段、非法参数拒绝、intent dry-run、history、HID 与 bond 保持），前后截图的「指针位置」叠加层可见 `dX: -400.2` 与蓝色轨迹；`--transport mock` 离线 **25/25**。全程未改固件、未重新烧录。
 - 全量 P0 回归见 `docs/regression-2026-11-28.md`。
 
 ## 后续
