@@ -85,8 +85,8 @@ python -m platformio run -t upload                        # COM7
 | P0-6 按键 | homescreen / back / recents / volup / voldn / menu / mute / playpause 全部 PASS |
 | `wake` | 零位移报告被 Linux `hid-input` 丢弃 → 改 `REL_X +1/-1` 净零双报告，熄屏 ~235 ms 唤醒 ✅ |
 | P0-7 加密 CLI | 上游向量 20/20 + 真机 12/12 PASS，配对存 NVS，断连重连只 HELLO ✅ |
-| P0-8 断连安全 | 按 `conn_handle` 区分 HID 订阅者与 CLI central；断连时清空待执行命令队列、取消定时按住 ✅ **已编译通过，尚未烧录** |
-| P0-9 边界确认 | host `validate.py` + 固件严格数值解析 / 报告数上限 / 控制字符拒绝 / CLI 明文缓冲上界 ✅ **已编译通过，尚未烧录** |
+| P0-8 断连安全 | 按 `conn_handle` 区分 HID 订阅者与 CLI central；断连时清空待执行命令队列、取消定时按住 ✅ **已烧录并真机验证** |
+| P0-9 边界确认 | host `validate.py` + 固件严格数值解析 / 报告数上限 / 控制字符拒绝 / CLI 明文缓冲上界 ✅ **已烧录并真机验证** |
 
 详见 `docs/p0-findings.md`、`docs/p0-checklist.md` 与各 `docs/*.json` 机器可读结果。
 

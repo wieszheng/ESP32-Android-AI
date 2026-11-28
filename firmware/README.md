@@ -109,7 +109,7 @@ ready as 'ESP32 Agent A1B2', heap=198764
 
 > **打开串口会复位板子**：CP210x DevKit 的 DTR/RTS 接在 IO0/EN 上。`platformio.ini` 已设 `monitor_dtr = 0` / `monitor_rts = 0`；自写 Python 脚本要在 `open()` **之前**设 `s.dtr = False; s.rts = False`，且整个调试会话只开一次串口，否则板子重启、Android BLE 断开，命令会报 `err Bluetooth HID report failed`。详见 [../docs/p0-findings.md](../docs/p0-findings.md)。
 
-然后按 [../docs/p0-checklist.md](../docs/p0-checklist.md) 做真机验证：Android 配对 → `getevent -i` 确认设备类型 → 归零与鼠标加速曲线实测 → 加密 CLI 连通。**P0-1…P0-7 已全部实测通过**（P0-7 为 12/12 PASS，见 `../docs/p0-7-cli.json`）。**P0-8 断连安全 / P0-9 边界确认已在源码实现并编译通过（`-Wall` 零警告），但尚未烧录到板子**——烧录会硬复位并打断 Android 蓝牙，留到下一次统一真机验证；离线守卫见 `scripts/p0-89-probe.py`（58/58）。
+然后按 [../docs/p0-checklist.md](../docs/p0-checklist.md) 做真机验证：Android 配对 → `getevent -i` 确认设备类型 → 归零与鼠标加速曲线实测 → 加密 CLI 连通。**P0-1…P0-7 已全部实测通过**（P0-7 为 12/12 PASS，见 `../docs/p0-7-cli.json`）。**P0-8 断连安全 / P0-9 边界确认已烧录并真机验证通过**（2026-11-28 `erase + upload`、四段 Hash verified；Android 重新配对后 HID 与双 central `peers: 2` 稳定）；`unpair` 已拆分为 `unpair-cli`（只清 CLI 配对、保留 Android HOGP bond）与全清 `unpair`。离线守卫见 `scripts/p0-89-probe.py`（**81/81**）。
 
 ## 命令速查
 
