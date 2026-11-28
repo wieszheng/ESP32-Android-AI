@@ -1,0 +1,238 @@
+{
+  "timestamp": "2026-11-28T09:51:39+0800",
+  "port": "COM7",
+  "client_id_prefix": "abd4ed51",
+  "vectors": {
+    "rc": 0,
+    "passed": true,
+    "summary": "20/20 vector assertions passed",
+    "assertions": 20
+  },
+  "boot_log": [
+    "ets Jul 29 2019 12:21:46",
+    "rst:0x1 (POWERON_RESET),boot:0x13 (SPI_FAST_FLASH_BOOT)",
+    "configsip: 0, SPIWP:0xee",
+    "clk_drv:0x00,q_drv:0x00,d_drv:0x00,cs0_drv:0x00,hd_drv:0x00,wp_drv:0x00",
+    "mode:DIO, clock div:2",
+    "load:0x3fff0030,len:1184",
+    "load:0x40078000,len:13232",
+    "load:0x40080400,len:3028",
+    "entry 0x400805e4",
+    "=== esp32-wroom32e fw 0.1.0 ===",
+    "heap at boot: 242192 bytes, no PSRAM (classic ESP32)",
+    "hid: HOGP ready, report map 167 bytes",
+    "ble: svc start plain=1 cli=1",
+    "cli: 1 paired client(s), board id 180046DF948C, window 180 s",
+    "ble: advertising as 'ESP32 Agent 948C'",
+    "ready as 'ESP32 Agent 948C', heap=216744"
+  ],
+  "boot": {
+    "paired_clients": 1,
+    "board_id": "180046DF948C",
+    "window_s": 180
+  },
+  "unpair_reply": "1 ok",
+  "address": "8C:94:DF:46:00:1A",
+  "pair": {
+    "ok": true,
+    "board_id": "180046df948c",
+    "pair_mac_verified": true
+  },
+  "hello": {
+    "ok": true,
+    "hello_mac_verified": true
+  },
+  "commands": [
+    {
+      "cmd": "1 ping",
+      "reply": "1 ok",
+      "b_ctr": 1,
+      "error": null
+    },
+    {
+      "cmd": "2 info",
+      "reply": "2 ok {\"fw\":\"0.1.0\",\"board\":\"esp32-wroom32e\"}",
+      "b_ctr": 2,
+      "error": null
+    },
+    {
+      "cmd": "3 pace",
+      "reply": "3 ok 3",
+      "b_ctr": 3,
+      "error": null
+    },
+    {
+      "cmd": "4 diag",
+      "reply": "4 ok {\"sent\":0,\"failed\":0,\"maxMs\":0}",
+      "b_ctr": 4,
+      "error": null
+    },
+    {
+      "cmd": "5 result 1",
+      "reply": "5 ok 1 ok",
+      "b_ctr": 5,
+      "error": null
+    },
+    {
+      "cmd": "6 status",
+      "reply": "6 ok",
+      "b_ctr": 7,
+      "error": null
+    }
+  ],
+  "statuses": [
+    {
+      "up": 17610,
+      "heap": 216008,
+      "rst": "power-on",
+      "fw": "0.1.0",
+      "board": "esp32-wroom32e",
+      "hid": 0,
+      "cmd": 6,
+      "err": 0,
+      "rpt": 0,
+      "fail": 0,
+      "maxMs": 0,
+      "mtu": 247,
+      "peers": 1,
+      "cli": 1,
+      "pair": 162
+    },
+    {
+      "up": 18000,
+      "heap": 215880,
+      "rst": "power-on",
+      "fw": "0.1.0",
+      "board": "esp32-wroom32e",
+      "hid": 0,
+      "cmd": 7,
+      "err": 0,
+      "rpt": 0,
+      "fail": 0,
+      "maxMs": 0,
+      "mtu": 247,
+      "peers": 1,
+      "cli": 1,
+      "pair": 162
+    },
+    {
+      "up": 19000,
+      "heap": 215880,
+      "rst": "power-on",
+      "fw": "0.1.0",
+      "board": "esp32-wroom32e",
+      "hid": 0,
+      "cmd": 7,
+      "err": 0,
+      "rpt": 0,
+      "fail": 0,
+      "maxMs": 0,
+      "mtu": 247,
+      "peers": 1,
+      "cli": 1,
+      "pair": 161
+    },
+    {
+      "up": 20000,
+      "heap": 215880,
+      "rst": "power-on",
+      "fw": "0.1.0",
+      "board": "esp32-wroom32e",
+      "hid": 0,
+      "cmd": 7,
+      "err": 0,
+      "rpt": 0,
+      "fail": 0,
+      "maxMs": 0,
+      "mtu": 247,
+      "peers": 1,
+      "cli": 1,
+      "pair": 160
+    }
+  ],
+  "reconnect": {
+    "address": "8C:94:DF:46:00:1A",
+    "unknown_client": "not paired",
+    "hello_only_ok": true,
+    "pair_called": false,
+    "cmd": "7 ping",
+    "reply": "7 ok",
+    "b_ctr": 1,
+    "error": null
+  },
+  "reconnect_address": "8C:94:DF:46:00:1A",
+  "evidence": {
+    "paired_line": "cli: paired a new client (1 total)",
+    "session_up_count": 2,
+    "disconnect_count": 1,
+    "connect_count": 2,
+    "board_id_match": true
+  },
+  "serial_lines": [
+    "ble: central connected (1 peer(s))",
+    "cli: paired a new client (1 total)",
+    "cli: session up",
+    "cmd[c] 1 ping => ok",
+    "cmd[c] 2 info => ok {\"fw\":\"0.1.0\",\"board\":\"esp32-wroom32e\"}",
+    "cmd[c] 3 pace => ok 3",
+    "cmd[c] 4 diag => ok {\"sent\":0,\"failed\":0,\"maxMs\":0}",
+    "cmd[c] 5 result 1 => ok 1 ok",
+    "cmd[c] 6 status => ok",
+    "ble: central disconnected (0 peer(s))",
+    "ble: central connected (1 peer(s))",
+    "cli: session up",
+    "cmd[c] 7 ping => ok"
+  ],
+  "checks": [
+    {
+      "name": "upstream vectors 20/20",
+      "ok": true
+    },
+    {
+      "name": "PAIR/PAIRED + PairMAC",
+      "ok": true
+    },
+    {
+      "name": "HELLO/WELCOME + HelloMAC",
+      "ok": true
+    },
+    {
+      "name": "all 6 encrypted command replies",
+      "ok": true
+    },
+    {
+      "name": "status reports cli=1",
+      "ok": true
+    },
+    {
+      "name": "pair window counts down",
+      "ok": true
+    },
+    {
+      "name": "unknown client rejected",
+      "ok": true
+    },
+    {
+      "name": "reconnect HELLO-only works",
+      "ok": true
+    },
+    {
+      "name": "serial: paired a new client",
+      "ok": true
+    },
+    {
+      "name": "serial: two session up",
+      "ok": true
+    },
+    {
+      "name": "serial: central disconnected",
+      "ok": true
+    },
+    {
+      "name": "board id matches boot log",
+      "ok": true
+    }
+  ],
+  "verdict": "PASS",
+  "why": "all 12 checks passed"
+}

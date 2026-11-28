@@ -16,6 +16,10 @@
 #include <esp_system.h>
 #include <string.h>
 
+#ifndef CONFIG_BT_NIMBLE_MAX_CONNECTIONS
+#define CONFIG_BT_NIMBLE_MAX_CONNECTIONS 3
+#endif
+
 static NimBLEServer *server = nullptr;
 static NimBLECharacteristic *cmdChar = nullptr, *replyChar = nullptr, *statusChar = nullptr;
 static NimBLECharacteristic *cliIn = nullptr, *cliInNR = nullptr, *cliOut = nullptr;
@@ -83,11 +87,18 @@ class WriteCb : public NimBLECharacteristicCallbacks {
 static WriteCb writeCb;
 
 class ServerCb : public NimBLEServerCallbacks {
-  void onConnect(NimBLEServer *) override {
-    LOGF("ble: central connected\n");
+  void onConnect(NimBLEServer *srv) override {
+    unsigned peers = srv ? srv->getConnectedCount() : 0;
+    LOGF("ble: central connected (%u peer(s))\n", peers);
+    // NimBLE stops advertising as soon as a central connects. The phone keeps
+    // the HOGP link while the computer-side Agent attaches to the encrypted
+    // ...0010 service, so advertising MUST continue while a slot is free.
+    // Without this the CLI service is unreachable in the real two-peer setup
+    // (P0-7). Only the last slot stops advertising.
+    if (peers < CONFIG_BT_NIMBLE_MAX_CONNECTIONS) NimBLEDevice::startAdvertising();
   }
-  void onDisconnect(NimBLEServer *) override {
-    LOGF("ble: central disconnected\n");
+  void onDisconnect(NimBLEServer *srv) override {
+    LOGF("ble: central disconnected (%u peer(s))\n", srv ? srv->getConnectedCount() : 0);
     ble_hid_disconnected();
     cli_session_reset();
     NimBLEDevice::startAdvertising();

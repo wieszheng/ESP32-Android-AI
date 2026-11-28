@@ -65,7 +65,13 @@ aad    = 前 5 字节 (type + ctr)
 **与上游的差异**：无 `0x11` VIDEO / `0x12` AUDIO 流（眼睛在 scrcpy）；
 无 Wi-Fi/TCP 7202 链路；无 `owner`/`busy`/`link` 状态位；配对存 NVS `cli`
 命名空间，最多 4 个客户端，开机 3 分钟配对窗口。`pair` 只允许在窗口内，
-`unpair` 清空。
+`unpair` 清空。配对窗口只约束 PAIR，不约束 HELLO；窗口关闭后重连仍可建立会话。
+
+**多 central 并存（P0-7 修复）**：NimBLE 连接后默认停止广播，Android 占着 HOGP
+链路时电脑侧 CLI 会连不上 `...0010`。`src/ble_link.cpp` 的 `ServerCb::onConnect`
+在连接数未满 `CONFIG_BT_NIMBLE_MAX_CONNECTIONS`（3）时重新 `startAdvertising()`，
+保证 HID 与 CLI 两个 central 可同时在线。广播数据因 31 字节限制只放得下
+`0x1812` / `0x180F` / `...0000`，`...0010` 靠连接后服务发现拿到，与上游一致。
 
 ## 2. 命令 DSL
 
@@ -193,3 +199,10 @@ async with BleakClient(address) as c:
 对接 `esp32-android-agent` 的 `src/daemon-client.ts` 时，把 TCP/unix
 socket 换成 BLE transport（实现同一个 `DaemonRequest → DaemonResponse` 契约），
 或直接让 Go daemon 走 `...0010` 加密通道（它已经实现了这套帧）。
+
+**加密 CLI 客户端（P0-7 已验证）**：`scripts/cli_client.py` 是上游 `esp32agent`
+proto 的 Python 复刻（本机无需 Go 工具链）；`scripts/p0-7-cli.py` 用它完成
+PAIR → HELLO → DATA → 断连重连的真机验证。先跑
+`python scripts/cli_client.py --vectors docs/upstream-cli-vectors.json`
+（20 项黄金向量断言，证明与上游 Go CLI 字节级一致），再连板子。
+P0-7 实测 12/12 PASS，结果见 `docs/p0-7-cli.json`。

@@ -84,7 +84,7 @@ ready as 'ESP32 Agent A1B2', heap=198764
 
 > **打开串口会复位板子**：CP210x DevKit 的 DTR/RTS 接在 IO0/EN 上。`platformio.ini` 已设 `monitor_dtr = 0` / `monitor_rts = 0`；自写 Python 脚本要在 `open()` **之前**设 `s.dtr = False; s.rts = False`，且整个调试会话只开一次串口，否则板子重启、Android BLE 断开，命令会报 `err Bluetooth HID report failed`。详见 [docs/p0-findings.md](docs/p0-findings.md)。
 
-然后按 [docs/p0-checklist.md](docs/p0-checklist.md) 做真机验证：Android 配对 → `getevent -i` 确认设备类型 → 归零与鼠标加速曲线实测 → 加密 CLI 连通。
+然后按 [docs/p0-checklist.md](docs/p0-checklist.md) 做真机验证：Android 配对 → `getevent -i` 确认设备类型 → 归零与鼠标加速曲线实测 → 加密 CLI 连通。**P0-1…P0-7 已全部实测通过**（P0-7 为 12/12 PASS，见 `docs/p0-7-cli.json`），剩余 P0-8 断连安全 / P0-9 边界确认。
 
 ## 命令速查
 
@@ -114,8 +114,9 @@ ready as 'ESP32 Agent A1B2', heap=198764
 
 同工作区的 `esp32-android-agent/` 是电脑侧 TypeScript MCP server + Go daemon 骨架。两种接法：
 
-1. **直接对接上游 `esp32agent` CLI**（推荐先跑通）：本项目 `...0010` service 的 PAIR/HELLO/DATA 帧与上游**字节级兼容**（`src/portable/cli_proto.c` 是上游原文件），CLI 无需改动即可发现、配对、发命令。开机 3 分钟内配对。
+1. **直接对接上游 `esp32agent` CLI**（推荐先跑通）：本项目 `...0010` service 的 PAIR/HELLO/DATA 帧与上游**字节级兼容**（`src/portable/cli_proto.c` 是上游原文件），CLI 无需改动即可发现、配对、发命令。开机 3 分钟内配对。**P0-7 已实测**：本机没有 Go 工具链，改用 `scripts/cli_client.py` 复刻上游 proto，先用 `docs/upstream-cli-vectors.json` 跑 20/20 黄金向量断言，再用 `scripts/p0-7-cli.py` 完成 PAIR/HELLO/DATA、6 条加密命令、断连重连只 HELLO（12/12 PASS，`docs/p0-7-cli.json`）。
 2. **自写客户端 / 调试**：连 `...0000` service，往 `cmd` 写 `<id> <command>`，订阅 `reply` 和 `status`。`scripts/ble-probe.py` 是最小示例（基于 bleak）。
+3. **两个 central 并存**：`onConnect` 在连接数未满时重启广播，Android 的 HOGP 链路与电脑侧 CLI 可同时在线（`CONFIG_BT_NIMBLE_MAX_CONNECTIONS=3`）。
 
 > 注意：上游 CLI 还会期待 video 流、Wi-Fi `net` 命令与 `owner`/`busy` 状态位。本项目没有视频（眼睛在 scrcpy），所以 CLI 的视频相关子命令会失败；**HID 与命令通道完全可用**。若要把上游 Go daemon 完整搬过来，按 `daemon/PORTING.md` 把视频源换成 scrcpy 即可。
 
@@ -123,7 +124,7 @@ ready as 'ESP32 Agent A1B2', heap=198764
 
 - **FLAG_SECURE**：银行 / 支付 / DRM 页面在 scrcpy、MediaProjection、投屏下都是 GPU 级黑屏，无通用免 root 解法。产品边界里必须写死。
 - **中文输入**：HID 键盘只有 ASCII。中文需走剪贴板或拼音候选方案（P4），本项目未实现。
-- **Windows 桌面探测**：Windows 会把 HOGP 设备接管为系统蓝牙鼠标，GATT 客户端只暴露 GAP / GATT / Device Info / Battery，看不到 `...0000` 命令服务（固件侧其实已注册，串口 `ble: svc start plain=1 cli=1` 可证）。这是 Windows 蓝牙栈行为，**不影响 Android**。要在本机用 `scripts/ble-probe.py` 发命令，需先在系统蓝牙设置里配对；否则直接用 Android + nRF Connect 验证。
+- **Windows 桌面探测（P0-7 已解决）**：Windows 把 HOGP 设备接管为系统蓝牙鼠标时，板子停止广播、WinRT 只返回缓存的标准服务，`...0000` / `...0010` 都看不到。先在 Windows 蓝牙设置里**忘记该设备**，板子重新广播后 `bleak` 就能看到全部厂商服务（P0-7 实测 `...0010` 的 `0011/0012/0013` 三个特征齐全）。固件侧另修了 `onConnect` 连接态继续广播，避免被单个 central 独占。同进程断开重连会触发 WinRT `ERROR_OPERATION_ABORTED`，`scripts/p0-7-cli.py` 把重连放进全新 Python 进程规避。
 - **Recents（已验证）**：Android 没有标准 HID "Recent Apps" usage，`recents` 走键盘 `Alt+Tab`，在 ColorOS 16 上触发 `KEY_GESTURE_TYPE_RECENT_APPS_SWITCHER` 并打开任务卡片。`key esc` 是 `CLOSE_ALL_DIALOGS`、`menu` 是 `KEY_COMPOSE`，**都不能当返回/最近任务用**；返回只用 `back`。
 - **`type` 超长文本**：4 s 预算约 250 字节，客户端应分块发送（上游 App 就是这么做的）。
 - **绝对坐标**：不提供。Digitizer `0x0D` 绝对触控作为后续可选探测档，不作默认假设。
@@ -136,10 +137,10 @@ src/main.cpp                setup / loop
 src/config.h                编译期常量、UUID、Android 键位
 src/hid_descriptor.h        手写 HID Report Descriptor（不依赖 TinyUSB）
 src/ble_hid.cpp/.h          HOGP 输入报告、断连释放、失败重试
-src/ble_link.cpp/.h         GATT 双 service + 广播 + status 心跳
+src/ble_link.cpp/.h         GATT 双 service + 连接态持续广播 + status 心跳
 src/cli_session.cpp/.h      上游 CLI 加密会话（单 peer 精简版）
 src/command.cpp/.h          命令 DSL 执行器、队列、result 幂等
 src/portable/               上游原样移植：cli_proto.c/h、pace.c/h
-docs/                       协议、接线烧录、P0 真机清单、上游协议原文
-scripts/                    BLE 探针、ADB 探针
+docs/                       协议、接线烧录、P0 清单/实测、上游协议与黄金向量、P0-7 结果
+scripts/                    BLE/ADB 探针、cli_client.py（加密 CLI 客户端）、p0-7-cli.py
 ```

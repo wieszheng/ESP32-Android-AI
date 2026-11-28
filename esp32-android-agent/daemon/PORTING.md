@@ -127,3 +127,27 @@ Agent 必须先 `wake`、等 ~300 ms 再取帧，否则整个 loop 建立在黑�
 - 熄屏态在 ColorOS 上是 `mWakefulness=Dozing`（不是 `Asleep`），
   `Display State` 走 `DOZE_SUSPEND → OFF`；判据用 `mWakefulness` +
   `mLastWakeTime` 增量，别只看 `mCurrentFocus`。
+
+## 9. 加密 CLI 链路（P0-7 真机实测 PASS）
+
+Go daemon 可直接走固件 `...0010` 的 PAIR/HELLO/DATA 通道：上游
+`internal/proto` 已实现这套帧，**无需改动**。固件侧 P0-7 已用 Python 复刻
+客户端完成端到端验证：
+
+- 上游黄金向量 20/20 断言通过（X25519 → HKDF-SHA256 → AES-128-GCM，
+  **12 字节 tag**，AAD = `[type][ctr u32 LE]`）；
+- PAIR/HELLO/DATA 全链路、6 条加密命令、`'s'` status 流、未知客户端被拒、
+  断连重连只 HELLO 不重新 PAIR，**12/12 PASS**；
+- 结果 `../esp32-wroom32e-agent/docs/p0-7-cli.json`，脚本
+  `../esp32-wroom32e-agent/scripts/cli_client.py` 与 `p0-7-cli.py`。
+
+**对接要点**：
+
+- 配对窗口只在开机 3 分钟内允许 PAIR，但 **HELLO 不受窗口限制**；配对存
+  NVS，板子重启后仍在（启动日志 `cli: 1 paired client(s)`）。
+- DATA 帧的 type 字节是 GCM AAD 的一部分，`open` 时必须保留完整帧；
+  只有 PAIRED/WELCOME/ERROR 才剥掉首字节。
+- 板子 `onConnect` 在连接数未满时继续广播，Android 的 HOGP 链路与电脑 CLI
+  可同时在线（`CONFIG_BT_NIMBLE_MAX_CONNECTIONS=3`）。
+- Windows 若把 HOGP 设备接管为系统鼠标，先在蓝牙设置里**忘记设备**再连；
+  同进程断开重连会触发 WinRT `ERROR_OPERATION_ABORTED`，重连要换新进程。

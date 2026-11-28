@@ -219,3 +219,88 @@ Windows 会把 HOGP 设备接管为系统蓝牙鼠标，板子停止广播、And
 
 机器可读结果：`docs/p0-6-wake-before-fix.json`（FAIL）、
 `docs/p0-6-wake.json`（PASS）、`docs/p0-6-wake-alts.json`（8 个候选）。
+
+---
+
+## P0-7 加密 CLI 链路 ✅（12/12 PASS）
+
+目标见 [p0-checklist.md](p0-checklist.md)：`...0010` 服务能完成 PAIR → HELLO →
+DATA 发命令，且**断开 BLE 重连后只 HELLO、不重新 PAIR**。机器可读结果
+`docs/p0-7-cli.json`。
+
+### 验证路径（本机没有 Go 工具链）
+
+上游 Go CLI 的 `cli/internal/proto/{crypto,session}.go` 是协议权威实现，还自带
+`cli/testdata/vectors.json`（已复制为 `docs/upstream-cli-vectors.json`）。host 也
+没有 gcc/mbedTLS，无法把 `src/portable/cli_proto.c` 编成 host 程序对拍，于是走
+「黄金向量 → Python 客户端 → 真机」三级证据链：
+
+1. `scripts/cli_client.py` 用 `cryptography` 复刻上游 proto（X25519 →
+   HKDF-SHA256 → AES-128-GCM **12 字节 tag**，AAD = `[type][ctr u32 LE]`，
+   nonce = `stream || 7×0 || ctr LE`）。`--vectors` 跑 **20/20 断言全过**：
+   `c_pub` / `b_pub` / `shared` / `K` / `pair_mac` / `hello_mac` / `k_c2b` /
+   `k_b2c`，以及 C/B/V 三条流的 seal/open 与「错误 stream 必须拒绝」。
+   这一步证明 Python 客户端与上游 `esp32agent` 字节级一致。
+2. `scripts/p0-7-cli.py` 用该客户端连真板，PAIR/HELLO/DATA 全部成功 →
+   反证固件 `cli_proto.c` 与上游兼容。
+
+### 坑 4：Windows 占着 HOGP 连接时 `...0010` 不可达
+
+之前 P0-1 记过「WinRT 只暴露 GAP/GATT/DeviceInfo/Battery 的缓存 GATT」。本次
+复位后串口日志给出更精确的因果：
+
+```
+ble: advertising as 'ESP32 Agent 948C'
+ble: central connected            <- 立刻被某个 central（手机/Windows）接管
+hid: subscribed by conn 0
+```
+
+NimBLE **连接后默认停止广播**，而 `onConnect` 没有重启广播，于是板子在
+`bleak` 扫描里彻底消失，`...0010` 无从连接。这不只是测试障碍：产品架构本来就
+要求「Android 走 HOGP + 电脑走 CLI」两个 central 并存。
+
+**修复**：`src/ble_link.cpp` 的 `ServerCb::onConnect` 在
+`peers < CONFIG_BT_NIMBLE_MAX_CONNECTIONS` 时重新 `startAdvertising()`，并给
+日志加上 peer 数。烧录后（因删除守卫改用 `PLATFORMIO_BUILD_DIR=.pio/build-p07`
+全新编译）板子自由广播，`bleak` 连上后能列出完整服务：
+
+```
+SVC 6e400001-...-0000   0001(write,write-nr) 0002(notify) 0003(notify,read)
+SVC 6e400001-...-0010   0011(write) 0013(write-nr) 0012(notify)
+```
+
+> 广播数据里只放得下 1812 / 180f / 0000 三个 UUID（31 字节限制），`0010`
+> 靠连接后的服务发现拿到，与上游一致。
+
+### 实测数据
+
+| 项 | 结果 |
+|---|---|
+| 设备 | `8C:94:DF:46:00:1A` / `ESP32 Agent 948C`，board id `180046DF948C`（与启动日志一致） |
+| PAIR / PAIRED | `PairMAC` 校验通过，串口 `cli: paired a new client (1 total)` |
+| HELLO / WELCOME | `HelloMAC` 校验通过，首次 DATA 触发 `cli: session up` |
+| 6 条加密命令 | `1 ping`→`1 ok`、`2 info`→`2 ok {"fw":"0.1.0",...}`、`3 pace`→`3 ok 3`、`4 diag`→`4 ok {...}`、`5 result 1`→`5 ok 1 ok`、`6 status`→`6 ok` |
+| 来源区分 | 串口日志是 `cmd[c]`，不是明文通道的 `cmd[a]` |
+| `'s'` status 流 | `cli=1`、`pair` 162→160 递减、heap 216008→215880 |
+| 未知客户端 | 未配对 `client_id` 发 HELLO → `0xE0 not paired` |
+| 断线重连 | `ble: central disconnected (0 peer(s))` → 重连 → `pair_called=false` → `7 ping`→`7 ok`，第二次 `cli: session up` |
+
+12 条判据（含 20/20 向量、board id 交叉验证、两次 session up、断连日志）全部 PASS。
+
+### 坑 5：两个测试脚本自身的 bug（不是固件问题）
+
+- `Link.recv()` 沿上游 Go 的语义对非 DATA 帧剥掉首字节 type；但 DATA 帧的
+  type 字节是 **GCM AAD 的一部分**，必须保留。首轮 6 条命令全报 `InvalidTag`，
+  独立诊断脚本直接读原始帧却能正常解出 `b'r1 ok'`。修法：`recv(..., strip_type=False)`
+  用于 DATA。
+- 串口 `cmd()` 会自动补 `<id>`，调用时却传了 `"1 unpair"`，实际发出
+  `1 1 unpair`，板子把 `1` 当命令名回 `err unknown command: 1`。实验里
+  `cmd[a] 1 1 ping => ...` 实锤。修法：只传裸命令 `cmd("unpair")`。
+- WinRT 在**同一进程**里断开再连同一设备，`GetGattServicesAsync` /
+  `start_notify` 会抛 `ERROR_OPERATION_ABORTED`（`BleakError: disconnected`）。
+  修法：重连阶段放到**全新 Python 进程**（`--phase2`，K / client_id 只经 stdin
+  传递、不落盘），WinRT 蓝牙栈重新初始化后重连稳定通过。
+
+> 配对窗口（开机 180 s）只约束 PAIR，不约束 HELLO，所以窗口关闭后重连依然可用；
+> NVS 里保留的配对在下一次启动日志里显示为 `cli: 1 paired client(s)`，进一步
+> 证明配对确实持久化。

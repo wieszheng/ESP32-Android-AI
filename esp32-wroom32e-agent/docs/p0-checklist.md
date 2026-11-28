@@ -1,6 +1,6 @@
 # P0 真机验证清单
 
-> **2026-11-28 实测进度**：本机（OPPO Find X7 Ultra / ColorOS 16 / Android 16）已完成 P0-1 / P0-2 / P0-3 / P0-4 全链路、`pixelsPerHidUnit` 程序化标定、P0-6 全部按键与 `wake` 熄屏验证；实测数据、参数与三个坑见 **[p0-findings.md](p0-findings.md)**；跨 ROM 汇总见 [rom-matrix.csv](rom-matrix.csv)。`wake` 的「零位移报告无效 → `+1/-1` 净零对」修复过程见 [p0-findings.md](p0-findings.md) 的 wake 节与 `docs/p0-6-wake*.json`。剩余 P0-7 加密 CLI、P0-8 断连安全、P0-9 边界确认。
+> **2026-11-28 实测进度**：本机（OPPO Find X7 Ultra / ColorOS 16 / Android 16）已完成 P0-1 / P0-2 / P0-3 / P0-4 全链路、`pixelsPerHidUnit` 程序化标定、P0-6 全部按键与 `wake` 熄屏验证、**P0-7 加密 CLI 全链路（12/12 PASS）**；实测数据、参数与坑见 **[p0-findings.md](p0-findings.md)**；跨 ROM 汇总见 [rom-matrix.csv](rom-matrix.csv)。`wake` 的「零位移报告无效 → `+1/-1` 净零对」修复过程见 [p0-findings.md](p0-findings.md) 的 wake 节与 `docs/p0-6-wake*.json`；P0-7 证据见 `docs/p0-7-cli.json`。剩余 P0-8 断连安全、P0-9 边界确认。
 
 目标：**在写任何 Agent 编排代码之前**，先证明「这块板子能 reliably 把相对鼠标
 移动到屏幕上的指定像素」。Android 的 HID 语义与 iOS 不同，这一步不能跳。
@@ -9,7 +9,7 @@
 - 刷好固件的 ESP32-WROOM-32E（串口日志正常，已 USB-UART 连电脑）
 - 电脑侧可先用**串口调试通道**验证命令 DSL：`pio device monitor` 里敲 `1 ping` / `2 diag` / `3 result 1`，无需手机
 - 一台开了「开发者选项 / USB 调试」的 Android 机（建议 Android 10–14 各一台）
-- `adb`、Python 3 + `pip install bleak`
+- `adb`、Python 3 + `pip install bleak cryptography`（P0-7 的 `scripts/cli_client.py` 需要）
 - 电脑侧 `scrcpy` 能正常出图（顺带确认 FLAG_SECURE 边界）
 
 ---
@@ -148,20 +148,36 @@ python scripts/ble-probe.py --cmd "14 result 8"     # 应回 "ok 8 ok"
 **把每台 ROM 的结果写进 `docs/p0-6-key-matrix.csv`**（按键策略表，电脑侧 Agent 按此生成
 按键策略），ROM 级参数写进 `docs/rom-matrix.csv`。
 
-## P0-7 加密 CLI 链路
+## P0-7 加密 CLI 链路 ✅ 已完成
 
-开机 3 分钟内：
+2026-11-28 在板子 + Windows 上跑通，**12/12 判据 PASS**，机器可读结果
+`docs/p0-7-cli.json`。本机没有 Go 工具链，因此用 Python 复刻上游 `esp32agent`
+的 `cli/internal/proto`（`scripts/cli_client.py`），并先用上游黄金向量
+`docs/upstream-cli-vectors.json` 做 20 项字节级断言（20/20 PASS），证明客户端
+与上游 Go CLI、固件 `src/portable/cli_proto.c` 完全兼容。
 
 ```bash
-esp32agent pair            # 走 ...0010，应用层加密
-esp32agent device info
-esp32agent tap 500 500     # 或 handoff 到 MCP server
+pip install bleak cryptography
+python scripts/cli_client.py --vectors docs/upstream-cli-vectors.json
+python scripts/p0-7-cli.py            # 自动复位重开 3 分钟配对窗口
 ```
 
-- 串口应出现 `cli: paired a new client (1 total)` → `cli: session up`。
-- status 里 `cli` 变 1，`pair` 递减到 0 后配对窗口关闭。
-- **故意断开 BLE 再连**：应能重新 HELLO 建立会话，不需要重新 PAIR。
+脚本自动完成：复位 → `unpair` 清 NVS → 扫描 → PAIR → HELLO → 6 条加密命令 →
+断开 BLE → **全新进程重连、只 HELLO 不 PAIR** → 发命令 → 串口取证。
 
+| 判据 | 实测 |
+|---|---|
+| PAIR / PAIRED + PairMAC | ✅ `board id 180046DF948C` 与启动日志一致 |
+| HELLO / WELCOME + HelloMAC | ✅ 两次 `cli: session up` |
+| 加密命令 | ✅ `1 ping`→`1 ok`、`2 info`→`2 ok {…}`、`3 pace`→`ok 3`、`4 diag`→`ok {…}`、`5 result 1`→`ok 1 ok`、`6 status`→`ok`；串口显示来源是 `cmd[c]` 而不是明文的 `cmd[a]` |
+| `status` 流 | ✅ `'s'` JSON 里 `cli=1`、`pair` 162→160 递减、heap 216008→215880 |
+| 未知客户端 | ✅ 未配对 `client_id` 发 HELLO → `0xE0 not paired` |
+| 断线重连 | ✅ `ble: central disconnected (0 peer(s))` 后重连，`pair_called=false`，`7 ping`→`7 ok`，**没有重新 PAIR** |
+
+> **固件改动（必需）**：`src/ble_link.cpp` 的 `onConnect` 现在在连接数未满时重新
+> `startAdvertising()`。NimBLE 默认连接后停止广播，导致手机占着 HOGP 链路时
+> 电脑侧 CLI 根本连不上 `...0010`；产品架构本来就要求两个 central 并存。
+>
 > CLI 的 `stream` / `snap` / `net` 等视频与 Wi-Fi 子命令在本项目上不支持
 > （眼睛在 scrcpy），HID 与命令通道完全可用。见 README「与电脑侧项目的对接」。
 
@@ -189,7 +205,7 @@ esp32agent tap 500 500     # 或 handoff 到 MCP server
 2. P0-3 归零可重复，落点偏差 < 5 px。
 3. P0-4 ✅ **已完成**：`STEP=2`、`pixelsPerHidUnit=2.038`、`Span{530,1166}`、R²=0.999986，详见 [calibration.md](calibration.md)。
 4. P0-6 ✅ **已完成**：`back` / `recents` / `volup` / `voldn` / `homescreen` / `wake`（熄屏）全部 PASS，详见 [p0-findings.md](p0-findings.md) 与 `docs/p0-6-key-matrix.csv`。
-5. P0-7 加密 CLI 能发命令、断线重连不需重新配对。
+5. P0-7 ✅ **已完成**：PAIR/HELLO/DATA 全链路、6 条加密命令、`status`/防重放、断连重连只 HELLO、未知客户端被拒，12/12 判据 PASS。详见 [p0-findings.md](p0-findings.md) 的 P0-7 节与 `docs/p0-7-cli.json`。
 6. `heap` 稳定 > 150 KB，`diag.failed` 在 100 次动作中为 0（或可解释）。
 
 任何一项不通过，先改固件 / 常量，不要往上叠 Agent 逻辑。
