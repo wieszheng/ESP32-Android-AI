@@ -63,6 +63,26 @@ ACTION_SETTLE_S = 0.18
 TYPE_CHUNK = 48                    # chars per `type` command (4 s firmware budget)
 AIM_TOLERANCE_PX = 6.0
 
+# --- G: continuous strokes (path / circle), mirrored from firmware ----------
+# firmware/src/config.h: a single `move dx dy step` may issue at most
+# MOVE_MAX_REPORTS reports (ceil(hypot/step)); |dx|/|dy| <= MOVE_MAX_UNITS.
+# Upstream esp32-iphone-agent exposes `path` / `circle` only in the iOS Actor
+# prompt; the host discretises them into press + N atomic moves + release.
+MOVE_MAX_UNITS = 4096
+MOVE_MAX_REPORTS = 1200
+STEP_MIN = 1
+STEP_MAX = 40
+STROKE_MIN_POINTS = 2
+STROKE_MAX_POINTS = 20          # upstream actor.md: 2-20 points per stroke
+# A polyline edge MUST be its own `move`: the firmware paces one move as a
+# straight line, so merging adjacent edges would turn a circle into a chord.
+# 48 circle segments => 48 move commands; allow headroom for split long edges.
+STROKE_MAX_COMMANDS = 64
+STROKE_MAX_REPORTS = 6000       # ~48 s of 8 ms reports; hard ceiling per stroke
+CIRCLE_MIN_SEGMENTS = 8
+CIRCLE_MAX_SEGMENTS = 48
+CIRCLE_DEFAULT_SEGMENTS = 36
+
 # --- E8: calibration drift / device-change health ---------------------------
 # Formal k is PIXELS_PER_HID_UNIT above (STEP=2, R2=0.999986,
 # docs/calibration.md). `calibrate.py --quick` measures a DIFFERENT SPEED and

@@ -7,7 +7,7 @@ Covers the two remaining host-side items:
   2. Unicode input: SET_CLIPBOARD wire format + BLE HID Ctrl+V (paste_text)
 
 Also re-checks the P0-9 boundary layer on the new path and the MCP tool
-surface (24 tools). The SET_CLIPBOARD bytes asserted here were verified
+surface (26 tools). The SET_CLIPBOARD bytes asserted here were verified
 against scrcpy v3.3.1 upstream source and on the real OPPO PHY110.
 
     python scripts/p1c-probe.py
@@ -190,7 +190,7 @@ async def daemon_checks() -> None:
     srv = D.MCPServer(rt)
 
     names = [t["name"] for t in (await rpc(srv, 1, "tools/list"))["result"]["tools"]]
-    ck("tools/list == 24", len(names) == 24, str(len(names)))
+    ck("tools/list == 26", len(names) == 26, str(len(names)))
     ck("paste_text + video_status registered",
        {"paste_text", "video_status"}.issubset(set(names)))
     ck("DEVICE_TOOLS has paste_text", "paste_text" in D.DEVICE_TOOLS)

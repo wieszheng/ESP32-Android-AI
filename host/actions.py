@@ -14,6 +14,7 @@ from typing import Any
 from . import config as C
 from . import validate as V
 from . import calibration_health as CH
+from . import strokes as ST
 from .frame_source import FrameSource
 from .pointer import delta_px_to_hid
 from .session import CommandError, ReplyRouter
@@ -122,13 +123,71 @@ class Actions:
         return {"changed": True, "from": [x1, y1], "to": [x2, y2],
                 "hid": [dx, dy], "speed": C.DEFAULT_SPEED}
 
-    async def scroll(self, x: float, y: float, amount: int) -> dict:
+    async def scroll(self, x: float, y: float, amount: int,
+                     pan: int = 0) -> dict:
+        """Vertical wheel (lines) + horizontal AC Pan, both -127..127.
+
+        The firmware `scroll V H` command has always accepted two arguments
+        (5-byte mouse report = buttons/dx/dy/wheel/pan); only the host layer
+        used to hard-code H=0. Positive amount = down, positive pan = right.
+        """
         x, y = V.point(x, y)
         v = V.integer(amount or 0, "amount", -127, 127)
+        h = V.integer(pan or 0, "pan", -127, 127)
         await self.pointer.move_to(x, y)
-        await self._cmd(f"scroll {v} 0")
+        await self._cmd(f"scroll {v} {h}")
         self.frames.wait_settled()
-        return {"changed": True, "target": [x, y], "amount": v}
+        return {"changed": True, "target": [x, y],
+                "amount": v, "pan": h, "axes": "wheel(lines) + AC Pan"}
+
+    # --- continuous strokes (upstream Actor `path` / `circle`) ---------------
+    async def _stroke(self, points_px, step: int,
+                      extra: dict | None = None) -> dict:
+        """Discretise a pixel polyline into press + N atomic move + release.
+
+        The button is released in `finally`: a failing `move` must never leave
+        the phone thinking the mouse is still held down. A lost BLE link makes
+        the firmware release all HID state (P0-8), so a failing `release`
+        command is swallowed instead of masking the original error.
+        """
+        pts = V.clamp_points(points_px)     # circle has 37 nodes, no 2-20 cap
+        st = ST.check_step(step)
+        moves, reports = ST.path_moves(pts, st)
+        await self.pointer.move_to(pts[0][0], pts[0][1])
+        await self._cmd("press")
+        try:
+            for dx, dy in moves:
+                await self._cmd(f"move {dx} {dy} {st}")
+        finally:
+            try:
+                await self._cmd("release")
+            except Exception:
+                pass
+        self.frames.wait_settled()
+        out = {"changed": True, "segments": len(moves), "reports": reports,
+               "step": st, "samplePoints": len(pts),
+               "method": "BLE HID press + N atomic move + release"}
+        if extra:
+            out.update(extra)
+        return out
+
+    async def path(self, points, step=C.DEFAULT_SPEED) -> dict:
+        """Draw one continuous stroke through 2-20 pixel points."""
+        pts = V.stroke_points(points)
+        st = V.stroke_step(step)
+        return await self._stroke(
+            pts, st,
+            {"points": [[round(x, 1), round(y, 1)] for x, y in pts]})
+
+    async def circle(self, cx, cy, r, segments=None,
+                     step=C.DEFAULT_SPEED) -> dict:
+        """Draw a circle of pixel radius r around (cx, cy)."""
+        x, y, radius, n = V.circle_args(cx, cy, r, segments)
+        st = V.stroke_step(step)
+        pts = ST.circle_points(x, y, radius, n)
+        return await self._stroke(
+            pts, st, {"cx": round(x, 2), "cy": round(y, 2),
+                      "r": round(radius, 2), "segments": n})
 
     # --- keyboard ------------------------------------------------------------
     async def type_text(self, text: str) -> dict:

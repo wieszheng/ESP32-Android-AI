@@ -3,8 +3,8 @@
 
 Why this exists
 ---------------
-The 24 MCP tools were previously covered mostly by offline probes. This
-script drives the REAL daemon (`python -m host`, default `ble` encrypted CLI)
+The 24 MCP tools (now 26 after the G group) were previously covered mostly by
+offline probes. This script drives the REAL daemon (`python -m host`, default `ble` encrypted CLI)
 over stdio and exercises the write-side / Unicode / video paths against the
 phone and board:
 
@@ -229,7 +229,7 @@ def main() -> int:
         ck("initialize", init["result"]["serverInfo"]["name"] == "androidagent")
 
         tools = d.send("tools/list")["result"]["tools"]
-        ck("tools/list == 24", len(tools) == 24, str(len(tools)))
+        ck("tools/list == 26", len(tools) == 26, str(len(tools)))
 
         info = d.tool("device_info")
         ck("device_info cmd ok", info.get("cmd") == "ok", str(info)[:200])

@@ -52,8 +52,18 @@ TOOLS: list[dict] = [
      "inputSchema": _schema({"key": T}, ["key"])},
     {"name": "press_button", "description": "HOME / BACK / RECENTS / APP_SWITCH / VOLUP / VOLDN / MUTE / PLAYPAUSE. RECENTS uses Alt+Tab, not Consumer Control.",
      "inputSchema": _schema({"button": T}, ["button"])},
-    {"name": "scroll", "description": "Scroll at a pixel; positive amount = down, range -127..127.",
-     "inputSchema": _schema({"x": X, "y": X, "amount": I}, ["x", "y", "amount"])},
+    {"name": "scroll", "description": "Scroll at a pixel. amount = vertical wheel lines (-127..127, positive = down); pan = horizontal AC Pan (-127..127, positive = right). Both axes are sent in one BLE HID report.",
+     "inputSchema": _schema({"x": X, "y": X, "amount": I, "pan": I}, ["x", "y", "amount"])},
+    {"name": "path", "description": "Draw one continuous stroke through 2-20 pixel points (upstream Actor 'path'): BLE HID press + N atomic relative moves + release. Needs the formal pixelsPerHidUnit calibration.",
+     "inputSchema": _schema({"points": {"type": "array",
+                                        "items": {"type": "array", "items": X,
+                                                  "minItems": 2, "maxItems": 2},
+                                        "minItems": 2,
+                                        "maxItems": C.STROKE_MAX_POINTS},
+                             "step": I}, ["points"])},
+    {"name": "circle", "description": "Draw a circle of pixel radius r around (x,y) with a held BLE HID button (upstream Actor 'circle'). segments 8..120, default 36; r is in X units for intent steps.",
+     "inputSchema": _schema({"x": X, "y": X, "r": X,
+                             "segments": I, "step": I}, ["x", "y", "r"])},
     {"name": "device_info", "description": "Health of cmd / hid / video plus firmware, board, diag and status.",
      "inputSchema": _schema({})},
     {"name": "calibrate", "description": "Quick in-session check of pixelsPerHidUnit. Full recalibration is scripts/calibrate-focus.py.",
@@ -93,7 +103,8 @@ TOOLS: list[dict] = [
 # (the old TOOLS[:11] slice broke as soon as a tool was inserted).
 DEVICE_TOOLS = frozenset({
     "screenshot", "tap", "longpress", "swipe", "type_text", "paste_text",
-    "press_key", "press_button", "scroll", "device_info", "calibrate", "wake",
+    "press_key", "press_button", "scroll", "path", "circle", "device_info",
+    "calibrate", "wake",
 })
 LOCAL_TOOLS = frozenset({
     "history_show", "intent_list", "intent_show", "intent_save",
@@ -108,6 +119,7 @@ CMD_MAP = {
     "screenshot": "screenshot", "tap": "tap", "longpress": "longpress",
     "swipe": "swipe", "type_text": "text", "paste_text": "paste",
     "press_key": "keys", "press_button": "button", "scroll": "scroll",
+    "path": "path", "circle": "circle",
     "device_info": "info", "calibrate": "calibrate", "wake": "wake",
     "intent_run": "intent_run", "link_status": "link_status",
     "video_status": "video_status",
@@ -129,6 +141,18 @@ def build_request(name: str, args: dict) -> dict:
         req["text"] = args["button"]
     if "amount" in args:
         req["text"] = args["amount"]
+    # G: dual-axis scroll + continuous strokes. Keep history compact: a
+    # 20-point path is summarised by its point count, not dumped wholesale.
+    if "pan" in args:
+        req["pan"] = args["pan"]
+    if "r" in args:
+        req["r"] = args["r"]
+    if "points" in args:
+        req["strokePoints"] = len(args["points"])
+    if "step" in args:
+        req["step"] = args["step"]
+    if "segments" in args:
+        req["segments"] = args["segments"]
     if "ms" in args:
         req["ms"] = args["ms"]
     if "count" in args:
@@ -259,7 +283,15 @@ class Runtime:
             elif name == "press_button":
                 data = await a.press_button(args["button"])
             elif name == "scroll":
-                data = await a.scroll(args["x"], args["y"], args["amount"])
+                data = await a.scroll(args["x"], args["y"], args["amount"],
+                                      args.get("pan", 0))
+            elif name == "path":
+                data = await a.path(args["points"],
+                                    args.get("step", C.DEFAULT_SPEED))
+            elif name == "circle":
+                data = await a.circle(args["x"], args["y"], args["r"],
+                                      args.get("segments"),
+                                      args.get("step", C.DEFAULT_SPEED))
             elif name == "device_info":
                 data = await a.device_info()
             elif name == "calibrate":

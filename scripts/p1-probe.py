@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Offline P1 contract probe -- no board, no phone, no ADB needed.
 
-Runs the whole MCP server against the mock transport, asserts the 16 tools,
+Runs the whole MCP server against the mock transport, asserts the 26 tools,
 the Request/Response contract shape, pointer math against the P0 calibration,
 and a real `python -m host` stdio round trip in a child process.
 
@@ -67,9 +67,11 @@ async def main() -> None:
     r = await rpc(srv, 3, "tools/list")
     names = [t["name"] for t in r["result"]["tools"]]
     # P1 baseline was 16 tools; batch 1 added 6 (intent write side +
-    # link_status), batch 2 added paste_text + video_status = 24. Keep an
-    # exact count so contract drift is visible.
-    ck("tools/list count == 24", len(names) == 24, f"got {len(names)}")
+    # link_status), batch 2 added paste_text + video_status = 24, and the G
+    # group added path + circle = 26. Keep an exact count so drift is visible.
+    ck("tools/list count == 26", len(names) == 26, f"got {len(names)}")
+    ck("tools/list has G stroke tools",
+       {"path", "circle"}.issubset(set(names)), ",".join(names))
     ck("tools/list has wake + 12 device + 6 local",
        {"screenshot", "tap", "wake", "history_show", "memory_add"}.issubset(set(names)),
        ",".join(names))
@@ -158,6 +160,25 @@ async def main() -> None:
     r = await rpc(srv, 25, "tools/call", {"name": "no_such_tool", "arguments": {}})
     ck("unknown tool -> isError", r["result"].get("isError") is True)
 
+    # --- G: dual-axis scroll + continuous strokes ----------------------------
+    r = await rpc(srv, 26, "tools/call", {"name": "scroll",
+                                          "arguments": {"x": 540, "y": 1000,
+                                                        "amount": 5, "pan": -3}})
+    sc = text_of(r)
+    ck("scroll dual axis", sc["amount"] == 5 and sc["pan"] == -3, str(sc))
+    r = await rpc(srv, 27, "tools/call", {
+        "name": "path",
+        "arguments": {"points": [[200, 400], [400, 600], [600, 400]]}})
+    pk = text_of(r)
+    ck("path stroke segments + reports",
+       pk["changed"] and pk["segments"] >= 2 and pk["reports"] > 0, str(pk))
+    r = await rpc(srv, 28, "tools/call", {
+        "name": "circle", "arguments": {"x": 540, "y": 1000, "r": 120}})
+    ci = text_of(r)
+    ck("circle stroke closed + default 36 segments",
+       ci["changed"] and ci["segments"] > 0 and ci["segments"] <= 48 and
+       ci["samplePoints"] == 37, str(ci))
+
     # --- local tools ---------------------------------------------------------
     r = await rpc(srv, 30, "tools/call", {"name": "memory_add",
                                          "arguments": {"text": "prefers dark mode"}})
@@ -195,6 +216,13 @@ async def main() -> None:
         "swipe", {"x1": 1, "y1": 2, "x2": 3, "y2": 4})["pts"] == [1, 2, 3, 4])
     ck("build_request press_key", D.build_request("press_key", {"key": "enter"}) ==
        {"cmd": "keys", "text": "enter"})
+    ck("build_request scroll keeps pan",
+       D.build_request("scroll", {"x": 1, "y": 2, "amount": 5,
+                                  "pan": 3})["pan"] == 3)
+    ck("build_request path is compact",
+       D.build_request("path", {"points": [[1, 2], [3, 4]]})["strokePoints"] == 2)
+    ck("build_request circle keeps radius",
+       D.build_request("circle", {"x": 1, "y": 2, "r": 30})["r"] == 30)
 
     await rt.close()
 
@@ -222,7 +250,7 @@ def stdio_roundtrip() -> None:
         if len(lines) == 3:
             objs = [json.loads(l) for l in lines]
             ck("stdio: ids 1,2,3", [o.get("id") for o in objs] == [1, 2, 3])
-            ck("stdio: tools/list 24", len(objs[1]["result"]["tools"]) == 24)
+            ck("stdio: tools/list 26", len(objs[1]["result"]["tools"]) == 26)
     except Exception as e:
         ck("stdio roundtrip", False, f"{type(e).__name__}: {e}")
 

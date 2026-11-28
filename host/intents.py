@@ -179,7 +179,22 @@ def replay_args(step: dict, width: int, height: int) -> tuple[str, dict]:
                          "x2": sx(step["x2"]), "y2": sy(step["y2"])}
     if action == "scroll":
         return "scroll", {"x": sx(step["x"]), "y": sy(step["y"]),
-                          "amount": step.get("amount", 5)}
+                          "amount": step.get("amount", 5),
+                          "pan": step.get("pan", 0)}
+    if action == "path":
+        # Upstream Actor uses 0-1000 units; both axes scale to the current
+        # frame, so a saved recipe is resolution-independent.
+        return "path", {
+            "points": [[sx(p[0]), sy(p[1])] for p in step["points"]],
+            "step": step.get("step", C.DEFAULT_SPEED)}
+    if action == "circle":
+        # R is in X units upstream: scale by width on BOTH axes so the shape
+        # stays a circle instead of stretching into an ellipse on a tall screen.
+        return "circle", {"x": sx(step["x"]), "y": sy(step["y"]),
+                          "r": sx(step["r"]),
+                          "segments": step.get("segments",
+                                               C.CIRCLE_DEFAULT_SEGMENTS),
+                          "step": step.get("step", C.DEFAULT_SPEED)}
     if action == "type_text":
         return "type_text", {"text": step["text"]}
     if action == "press_key":
