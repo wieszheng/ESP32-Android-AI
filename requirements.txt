@@ -1,0 +1,6 @@
+# Computer-side runtime (host/) and P0 verification scripts (scripts/).
+# All of these are already installed on the dev machine used for P0.
+bleak>=0.22
+cryptography>=42
+pyserial>=3.5
+Pillow>=10
