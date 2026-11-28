@@ -33,7 +33,24 @@ Version numbers track `host/config.py::SERVER_VERSION` / `pyproject.toml`.
   and all existing smoke scripts stay compatible by default. `build_request`
   records the id in history. Offline guard: `scripts/p0-observation-probe.py`
   (38/38), added to the pytest adapter.
-- _(pending: P0-3 device_status / stop)_
+- **P0-3 capability negotiation + emergency stop**: two new LOCAL tools,
+  bringing the surface to **28 tools (14 device + 14 local)**.
+  - `device_status`: protocol/server versions, transport, link / video /
+    observation state, calibration + screen snapshot, and a `capabilities`
+    block (allowed actions, buttons, keys, modifiers, scroll / stroke / text /
+    intent limits, `emergencyStop`). Sends no board command and touches no adb.
+    `host/capabilities.py` mirrors the firmware `kKeyNames[]` / `pressCombo()`
+    tables; `scripts/p0-status-probe.py` statically asserts they still match.
+  - `stop`: invalidates every observation and sends firmware `reset`
+    (`ble_hid_release_all()` + `holdUntil = 0`) to release held HID
+    keys/buttons and cancel a timed press. Emits NO input event, keeps the BLE
+    link up (P0-8 already covers a real link drop), and reports what it did.
+  - Tool-count assertions across `p1` / `p1b` / `p1c` / `e6` / `g-stroke`
+    updated 26 -> 28; `p0-observation-probe.py` now compares against the
+    explicit tool sets instead of a hard-coded count.
+- Offline guards: `scripts/p0-observation-probe.py` (38/38) and
+  `scripts/p0-status-probe.py` (40/40), both wired into the pytest adapter;
+  `ruff check .` and `pytest -q` (14/14) pass. No firmware change / re-flash.
 
 ## [0.2.0] - 2026-11-29
 

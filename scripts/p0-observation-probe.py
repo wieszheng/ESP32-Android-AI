@@ -140,7 +140,8 @@ async def daemon_checks() -> None:
         return await tool(srv, i, name, args)
 
     names = [t["name"] for t in (await rpc(srv, 900, "tools/list"))["result"]["tools"]]
-    ck("P0-2 adds no tool (still 26)", len(names) == 26, str(len(names)))
+    ck("tool count matches the explicit tool sets",
+       len(names) == len(D.DEVICE_TOOLS) + len(D.LOCAL_TOOLS), str(len(names)))
     schemas = {t["name"]: t["inputSchema"]["properties"]
                for t in (await rpc(srv, 901, "tools/list"))["result"]["tools"]}
     ck("every input tool schema exposes observation_id",

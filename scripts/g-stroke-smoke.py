@@ -265,7 +265,7 @@ def main() -> int:
         ck("initialize", init["result"]["serverInfo"]["name"] == "androidagent")
         tl = d.send("tools/list", {}, timeout=60.0)["result"]["tools"]
         names = [t["name"] for t in tl]
-        ck("tools/list == 26", len(names) == 26, str(len(names)))
+        ck("tools/list == 28", len(names) == 28, str(len(names)))
         ck("tools/list has path + circle",
            {"path", "circle"}.issubset(set(names)))
         props = next(t for t in tl if t["name"] == "scroll")

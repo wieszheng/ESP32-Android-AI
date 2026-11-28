@@ -19,8 +19,9 @@ from . import session as S
 from . import resilience as R
 from . import intents as IT
 from . import calibration_health as CH
+from . import capabilities as CAP
 from .observations import ObservationStore
-from .actions import Actions
+from .actions import Actions, BUTTONS
 from .frame_source import FrameSource
 from .pointer import Pointer
 from .scrcpy import ScrcpySession
@@ -90,6 +91,10 @@ TOOLS: list[dict] = [
      "inputSchema": _schema({})},
     {"name": "intent_import", "description": "Import recipes from intent_export JSON. Existing names are skipped unless overwrite=true.",
      "inputSchema": _schema({"data": T, "overwrite": B}, ["data"])},
+    {"name": "device_status", "description": "Capability negotiation + one-shot health snapshot: transport, link/video/observation state, allowed actions, keys, buttons, scroll/stroke/text limits and calibration. Local tool, sends NO board command.",
+     "inputSchema": _schema({})},
+    {"name": "stop", "description": "Emergency stop: invalidate every observation and send the firmware `reset` command to release all held HID keys/buttons and cancel a timed press. Emits no input event and does NOT disconnect the BLE link.",
+     "inputSchema": _schema({"reason": T})},
     {"name": "link_status", "description": "Health of the board link: transport, connected state, auto-reconnect count and last error.",
      "inputSchema": _schema({})},
     {"name": "video_status", "description": "Health of the low-latency scrcpy video pipeline: ffmpeg path, decoded frame count, resolution and last-frame age.",
@@ -131,9 +136,10 @@ DEVICE_TOOLS = frozenset({
 LOCAL_TOOLS = frozenset({
     "history_show", "intent_list", "intent_show", "intent_save",
     "intent_delete", "intent_run", "intent_export", "intent_import",
-    "link_status", "video_status", "memory_recall", "memory_add",
+    "device_status", "stop", "link_status", "video_status",
+    "memory_recall", "memory_add",
 })
-ASYNC_LOCAL_TOOLS = frozenset({"intent_run", "link_status"})
+ASYNC_LOCAL_TOOLS = frozenset({"intent_run", "link_status", "stop"})
 
 # Kept for docs/daemon-protocol.md compatibility: the same Request shape the
 # (now retired) TS layer used to send to the Go daemon.
@@ -294,6 +300,10 @@ class Runtime:
             return {"status": "ok", "data": self._video_status()}
         if name == "intent_run":
             return {"status": "ok", "data": await self._intent_run(args)}
+        if name == "device_status":
+            return {"status": "ok", "data": self._device_status()}
+        if name == "stop":
+            return {"status": "ok", "data": await self._stop(args)}
         if name not in DEVICE_TOOLS:
             return {"status": "ok", "data": _local_call(name, args)}
         assert self.actions is not None
@@ -366,6 +376,74 @@ class Runtime:
             if isinstance(value, (list, tuple)) and len(value) == 2:
                 return int(value[0]), int(value[1])
         return None
+
+    def _device_status(self) -> dict:
+        """P0-3 capability negotiation. LOCAL tool: no board command, no adb."""
+        video = self._video_status()
+        return {
+            "protocolVersion": C.PROTOCOL_VERSION,
+            "serverName": C.SERVER_NAME,
+            "serverVersion": C.SERVER_VERSION,
+            "transport": C.TRANSPORT,
+            "mock": self.mock,
+            "link": self._link_status(),
+            "video": video,
+            "observation": self.observations.status(),
+            "screen": {
+                "width": C.SCREEN_W, "height": C.SCREEN_H,
+                "sourceResolution": video.get("sourceResolution"),
+                "resolutionMismatch": video.get("resolutionMismatch"),
+            },
+            "calibration": {
+                "pixelsPerHidUnit": C.PIXELS_PER_HID_UNIT,
+                "interceptPx": C.INTERCEPT_PX,
+                "source": C.CALIBRATION_FORMAL_SOURCE,
+                "hint": video.get("calibrationHint"),
+            },
+            "capabilities": CAP.build(
+                tool_names=[t["name"] for t in TOOLS],
+                device_tools=DEVICE_TOOLS, local_tools=LOCAL_TOOLS,
+                input_tools=INPUT_TOOLS, buttons=BUTTONS),
+        }
+
+    async def _stop(self, args: dict) -> dict:
+        """P0-3 emergency stop.
+
+        1. Invalidate ALL observations (no action may reuse a stale frame).
+        2. Send the firmware `reset` command -- it calls ble_hid_release_all()
+           and clears holdUntil, i.e. releases held buttons/keys and cancels a
+           timed `press_for`. It emits NO input event and does not navigate.
+        3. Report what happened. The BLE link is deliberately left up so the
+           Agent can immediately resume; on a real link drop P0-8 already
+           releases all HID state and clears the command queue.
+        """
+        reason = " ".join(str(args.get("reason", "manual stop")).split())[:80] \
+            or "manual stop"
+        invalidated = self.observations.invalidate_all(f"stop: {reason}")
+        hid: dict[str, object] = {"attempted": True, "released": False,
+                                  "firmwareCommand": "reset", "reply": None,
+                                  "error": None}
+        try:
+            assert self.actions is not None
+            res = await self.actions.emergency_release()
+            hid["released"] = True
+            hid["reply"] = res.get("reply")
+        except Exception as e:
+            # A broken link must not turn a stop into a failure: P0-8 already
+            # released the HID state on disconnect. Surface it for the caller.
+            hid["error"] = f"{type(e).__name__}: {e}"
+        return {
+            "stopped": True,
+            "reason": reason,
+            "observationsInvalidated": invalidated,
+            "hidRelease": hid,
+            "queue": (
+                "daemon handles requests serially (no pending queue); firmware "
+                "`reset` clears holdUntil, and P0-8 clears the firmware command "
+                "queue on disconnect"),
+            "linkKept": True,
+            "linkConnected": self._link_status().get("connected"),
+        }
 
     def _link_status(self) -> dict:
         sess = self.session

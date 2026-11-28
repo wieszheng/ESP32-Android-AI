@@ -34,6 +34,11 @@
 > `observationStrict`），12 个输入类工具的 schema 多一个可选
 > `observation_id`。契约细节见下文「Observation 契约」；离线守卫
 > `scripts/p0-observation-probe.py`（38/38）。
+>
+> **P0-3 更新（2026-11-29）**：`TOOLS` 变为 **28 个（14 设备 + 14 本地）**，
+> 新增两个本地工具 `device_status`（能力协商 + 一次性健康快照）与
+> `stop`（急停：作废全部观察 + 固件 `reset` 释放按住的 HID 键/按钮）。
+> 详见下文「能力协商与急停」；离线守卫 `scripts/p0-status-probe.py`（40/40）。
 
 ## 传输
 
@@ -104,11 +109,13 @@ MCP `tools/call(screenshot)` 会把它转成 `{type:"image", data, mimeType}` + 
 | `link_status` | `link_status` | 本地工具，报告 transport / connected / reconnects / 最近错误 |
 | `video_status` | `video_status` | 本地工具，报告 ffmpeg 路径、解码帧数、分辨率、最新帧年龄 |
 | `intent_run` | `intent_run` | 本地工具，replay 0-1000 屏幕单位的配方步骤 |
+| `device_status` | — | **[P0-3]** 本地工具，能力协商 + 健康快照，不发板子命令 |
+| `stop` | — | **[P0-3]** 本地工具，急停：作废全部观察 + 固件 `reset` 释放 HID |
 
-**本地工具（12 个）**不产生设备 Request，由 Python 进程直接读写配置目录：
+**本地工具（14 个）**不产生设备 Request，由 Python 进程直接读写配置目录：
 `history_show`、`intent_list`、`intent_show`、`intent_save`、`intent_delete`、
-`intent_run`、`intent_export`、`intent_import`、`link_status`、`video_status`、
-`memory_recall`、`memory_add`。`intent_*` 写入端做原子落盘
+`intent_run`、`intent_export`、`intent_import`、`device_status`、`stop`、
+`link_status`、`video_status`、`memory_recall`、`memory_add`。`intent_*` 写入端做原子落盘
 （`host/intents.py`），步骤保存时即经 `host/validate.py` 校验（动作白名单、
 坐标 0-1000、控制字符、长度、密钥/验证码拒绝）。
 
@@ -149,6 +156,49 @@ MCP `tools/call(screenshot)` 会把它转成 `{type:"image", data, mimeType}` + 
 实现：`host/observations.py`（纯状态与纯决策，可注入 `now` 做离线断言）、
 `host/daemon.py::Runtime.call()`。离线守卫 `scripts/p0-observation-probe.py`
 （38/38，含严格模式与 intent 回放兼容性）。
+
+## 能力协商与急停（P0-3，2026-11-29）
+
+### `device_status`（本地，只读）
+
+外部 Agent 在动手之前先问「这台设备会什么」。返回：
+
+| 字段 | 内容 |
+|---|---|
+| `protocolVersion` / `serverName` / `serverVersion` | MCP 契约版本 |
+| `transport` / `mock` | `ble`（默认）/ `plain` / `mock` |
+| `link` | `link_status()` 全量（连接、重连次数、策略） |
+| `video` | `video_status()` 全量（ffmpeg、帧数、分辨率、漂移提示） |
+| `observation` | `ObservationStore.status()`（TTL、严格模式、活跃观察） |
+| `screen` / `calibration` | 物理像素、k、正式标定来源、分辨率不符提示 |
+| `capabilities` | 工具数、设备/本地/输入工具白名单、允许按键与修饰键、按钮、双轴 scroll、笔画预算、文本/剪贴板策略、intent 单位与步数上限、观察 TTL、急停工具名 |
+
+`capabilities` 由 `host/capabilities.py` 生成（纯函数）。`KEY_NAMES` /
+`MODIFIERS` 与固件 `command.cpp` 的 `kKeyNames[]` / `pressCombo()` 同源，
+`scripts/p0-status-probe.py` 用静态守卫比对，防止协商结果虚报。**该工具
+不发任何板子命令、不碰 adb**（离线探针用 spy 断言命令数为 0）。
+
+### `stop`（本地，急停）
+
+可选参数 `reason`（短字符串）。执行三件事：
+
+1. `observations.invalidate_all()` —— 所有活跃观察立即失效，任何基于旧截图的
+   后续动作都会被 P0-2 拒绝；
+2. 发固件命令 `reset` —— 固件执行 `holdUntil = 0` + `ble_hid_release_all()`，
+   释放按住的鼠标键/按键、取消 `press_for` 定时按住。**只发 RELEASE 状态，
+   不产生 press / click / key 事件**，因此急停本身绝不注入输入；
+3. 返回 `stopped` / `reason` / `observationsInvalidated` / `hidRelease`
+   （含 reply 或错误）/ `queue` 说明 / `linkKept` / `linkConnected`。
+
+**不主动断开 BLE**：链路保持，Agent 可立即继续；真正的断连由 P0-8 负责
+释放 HID 状态并清空固件命令队列。daemon 侧请求串行处理、没有待执行队列，
+所以「清队列」在 host 侧是空操作，这一点在返回值里显式写明。若此刻链路
+已断、`reset` 发不出去，急停仍返回成功并在 `hidRelease.error` 里说明，
+因为 P0-8 的断连释放已经生效。
+
+实现：`host/daemon.py::Runtime._device_status()` / `_stop()`、
+`host/actions.py::Actions.emergency_release()`、`host/capabilities.py`。
+离线守卫 `scripts/p0-status-probe.py`（40/40）。
 
 ## 配置文件
 

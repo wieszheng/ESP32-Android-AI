@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Offline P1 contract probe -- no board, no phone, no ADB needed.
 
-Runs the whole MCP server against the mock transport, asserts the 26 tools,
+Runs the whole MCP server against the mock transport, asserts the 28 tools,
 the Request/Response contract shape, pointer math against the P0 calibration,
 and a real `python -m host` stdio round trip in a child process.
 
@@ -67,12 +67,15 @@ async def main() -> None:
     r = await rpc(srv, 3, "tools/list")
     names = [t["name"] for t in r["result"]["tools"]]
     # P1 baseline was 16 tools; batch 1 added 6 (intent write side +
-    # link_status), batch 2 added paste_text + video_status = 24, and the G
-    # group added path + circle = 26. Keep an exact count so drift is visible.
-    ck("tools/list count == 26", len(names) == 26, f"got {len(names)}")
+    # link_status), batch 2 added paste_text + video_status = 24, the G group
+    # added path + circle = 26, and P0-3 added device_status + stop = 28.
+    # Keep an exact count so drift is visible.
+    ck("tools/list count == 28", len(names) == 28, f"got {len(names)}")
     ck("tools/list has G stroke tools",
        {"path", "circle"}.issubset(set(names)), ",".join(names))
-    ck("tools/list has wake + 12 device + 6 local",
+    ck("tools/list has P0-3 status/stop",
+       {"device_status", "stop"}.issubset(set(names)), ",".join(names))
+    ck("tools/list has wake + device + local",
        {"screenshot", "tap", "wake", "history_show", "memory_add"}.issubset(set(names)),
        ",".join(names))
     ck("tools/list has new write-side tools",
@@ -250,7 +253,7 @@ def stdio_roundtrip() -> None:
         if len(lines) == 3:
             objs = [json.loads(l) for l in lines]
             ck("stdio: ids 1,2,3", [o.get("id") for o in objs] == [1, 2, 3])
-            ck("stdio: tools/list 26", len(objs[1]["result"]["tools"]) == 26)
+            ck("stdio: tools/list 28", len(objs[1]["result"]["tools"]) == 28)
     except Exception as e:
         ck("stdio roundtrip", False, f"{type(e).__name__}: {e}")
 

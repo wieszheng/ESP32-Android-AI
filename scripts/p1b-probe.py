@@ -171,7 +171,7 @@ async def daemon_checks() -> None:
 
     r = await rpc(srv, 1, "tools/list")
     names = [t["name"] for t in r["result"]["tools"]]
-    ck("daemon exposes 26 tools", len(names) == 26, str(len(names)))
+    ck("daemon exposes 28 tools", len(names) == 28, str(len(names)))
 
     r = await rpc(srv, 2, "tools/call", {"name": "link_status", "arguments": {}})
     st = text_of(r)

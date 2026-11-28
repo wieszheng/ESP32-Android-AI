@@ -252,6 +252,18 @@ class Actions:
         return {"changed": True, "button": key, "firmwareCommand": cmd}
 
     # --- device state --------------------------------------------------------
+    async def emergency_release(self) -> dict:
+        """P0-3 explicit stop: release every held HID key / mouse button.
+
+        Firmware `reset` does `holdUntil = 0; ble_hid_release_all()` -- it
+        emits RELEASE state only, never a press / click / key event, so a stop
+        cannot inject input. The same release happens automatically on a link
+        drop (P0-8); this is the human-triggered entry point used by `stop`.
+        """
+        reply = await self._cmd("reset")
+        return {"released": True, "firmwareCommand": "reset",
+                "reply": reply.text}
+
     async def wake(self) -> dict:
         await self._cmd("wake")
         FrameSource.wait_settled(C.WAKE_SETTLE_S)

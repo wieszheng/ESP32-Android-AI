@@ -7,10 +7,10 @@ description: See and drive a real Android phone through an ESP32 BLE HID board (
 
 `androidagent` is an MCP server on this computer. A small ESP32 board is a **real Bluetooth mouse and keyboard** paired with the Android phone; screenshots come from scrcpy over ADB. Every action is a hardware HID event — nothing is injected with `adb shell input`.
 
-Every command returns JSON. There are 26 MCP tools:
+Every command returns JSON. There are 28 MCP tools:
 
 - **Device (14)**: `screenshot`, `tap`, `longpress`, `swipe`, `type_text`, `paste_text`, `press_key`, `press_button`, `scroll`, `path`, `circle`, `device_info`, `calibrate`, `wake`.
-- **Local (12)**: `history_show`, `intent_list`, `intent_show`, `intent_save`, `intent_delete`, `intent_run`, `intent_export`, `intent_import`, `link_status`, `video_status`, `memory_recall`, `memory_add`.
+- **Local (14)**: `history_show`, `intent_list`, `intent_show`, `intent_save`, `intent_delete`, `intent_run`, `intent_export`, `intent_import`, `device_status`, `stop`, `link_status`, `video_status`, `memory_recall`, `memory_add`.
 
 ## The loop
 
@@ -39,10 +39,22 @@ If a tap returns `changed: false` or a `landed` coordinate that differs from the
 
 ## Before a task
 
+- `device_status` — one read-only call that negotiates capabilities (allowed actions / keys / buttons / scroll / stroke / text limits), reports transport, link, video, observation mode, calibration and screen size. Prefer it over guessing what the board supports; it sends no command to the board.
 - `memory_recall` with the task words: the user's preferences and app facts.
 - `device_info`: `cmd`, `hid` and `video` must all be healthy. If `hid` is not `paired`, ask the user to pair the board in Android Bluetooth settings within the 3-minute window after power-on.
 - `link_status` / `video_status`: quick health of the BLE worker (auto-reconnect count) and the scrcpy decode pipeline. If `link_status` shows repeated reconnects, still proceed — the daemon recovers by starting a fresh worker process.
 - If the screen is off (black/AOD screenshot), call `wake` once before doing anything else. **Do not try to wake with volume keys** — Android does not treat them as wake keys (measured on ColorOS 16 / Android 16).
+
+## Emergency stop
+
+Call `stop` (optional `reason`) when the Agent is going down the wrong path,
+a stroke is stuck with the button held, or a human needs to take over. It
+invalidates every `observationId` immediately (so no stale frame can be acted
+on) and sends firmware `reset`, which releases all held HID keys/buttons and
+cancels a timed `press_for` **without injecting any input event**. The BLE link
+stays up so you can resume; check `hidRelease.error` if the link was already
+down (P0-8 releases HID state on disconnect anyway). Always take a fresh
+`screenshot` afterwards.
 
 ## Save what worked
 
