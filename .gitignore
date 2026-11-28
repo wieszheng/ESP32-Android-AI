@@ -13,6 +13,11 @@ __pycache__/
 .venv/
 venv/
 *.egg-info/
+.pytest_cache/
+.ruff_cache/
+build/
+dist/
+.coverage
 
 # Downloaded third-party binaries (adb / scrcpy / platform-tools)
 tools/platform-tools/

@@ -1,12 +1,19 @@
 # Computer-side runtime (host/) and P0 verification scripts (scripts/).
-# All of these are already installed on the dev machine used for P0.
+# pyproject.toml is authoritative (it also adds upper bounds and the dev extra):
+#     python -m pip install -e ".[dev]"
+# This file is kept as a plain, human-readable mirror for `pip install -r`.
 bleak>=0.22
 cryptography>=42
 pyserial>=3.5
 Pillow>=10
 
+# Development-only tools live in the `dev` extra of pyproject.toml:
+#     pytest>=8,<10   (tests/test_probes.py wraps every standalone probe)
+#     ruff>=0.6,<1    (python -m ruff check .)
+
 # NOT pip packages -- low-latency frames / Chinese input need three external
-# binaries, resolved by host/config.py and host/scrcpy.py:
+# binaries, resolved by host/config.py and host/scrcpy.py. Verify or install
+# them with `python scripts/setup-tools.py --check` / `--download`:
 #   * adb                       ANDROID_AGENT_ADB, default tools/platform-tools/adb.exe
 #   * scrcpy-server-v3.3.1     tools/scrcpy/scrcpy-server-v3.3.1, pushed to
 #                              /data/local/tmp/scrcpy-server.jar on the phone

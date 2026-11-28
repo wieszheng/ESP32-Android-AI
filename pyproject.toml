@@ -1,0 +1,69 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "esp32-android-agent"
+version = "0.2.0"
+description = "ESP32 BLE HID mouse/keyboard hand + pure-Python MCP daemon brain for Android"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "shwezheng" }]
+classifiers = [
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: POSIX :: Linux",
+]
+# Upper bounds are deliberate: bleak / WinRT and cryptography wheels differ a
+# lot between Python versions, and NimBLE 2.x + IDF 5.5 firmware was validated
+# against this exact host stack. Keep requirements.txt as a human-readable
+# mirror; this file is authoritative for `pip install -e ".[dev]"`.
+dependencies = [
+    "bleak>=0.22,<4",
+    "cryptography>=42,<51",
+    "pyserial>=3.5,<4",
+    "Pillow>=10,<14",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8,<10",
+    "ruff>=0.6,<1",
+]
+
+[project.scripts]
+androidagent = "host.daemon:main"
+
+[tool.setuptools]
+# Only host/ is an importable package. scripts/, firmware/, docs/, tools/ are
+# standalone files / PlatformIO sources and must never be wheel payload.
+packages = ["host"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-q"
+# Every existing probe stays a standalone `python scripts/xxx.py` command;
+# pytest is only an adapter so CI and `pytest -q` can drive them uniformly.
+filterwarnings = ["ignore::DeprecationWarning"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+extend-exclude = ["firmware/.pio", "tools", ".venv", "venv"]
+
+[tool.ruff.lint]
+# Pyflakes + a small, uncontroversial pycodestyle subset. E501 is ignored:
+# the firmware command DSL and long JSON fixtures read better on one line.
+select = ["E4", "E7", "E9", "F"]
+ignore = ["E501", "E741"]
+
+[tool.ruff.lint.per-file-ignores]
+# P0/P1 probes insert the project root into sys.path before importing host.*.
+"scripts/*" = ["E402"]
+"host/__main__.py" = ["F401"]

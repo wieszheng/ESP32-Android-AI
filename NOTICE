@@ -1,0 +1,43 @@
+ESP32 Android AI Agent
+======================
+
+This project is derived from:
+
+    ESP32 iPhone Agent by Henry Yuan
+    https://github.com/onehumanbeing/esp32-iphone-agent
+    MIT License, Copyright (c) 2026 Henry Yuan
+
+Per the MIT License and the upstream NOTICE, the upstream copyright notice is
+retained here and in the root LICENSE. The verbatim upstream license and notice
+are kept at:
+
+    firmware/LICENSE.upstream
+    firmware/NOTICE.upstream
+
+Portions ported unchanged from upstream (firmware/src/portable/):
+cli_proto.c/h, pace.c/h, and the encrypted CLI wire protocol. The BLE HOGP
+report-map layout, pointer pacing model and Actor action vocabulary also follow
+upstream. The Android-specific command DSL, the Python host/MCP daemon, the
+scrcpy frame pipeline, the calibration evidence and all regression scripts in
+this repository are original work.
+
+Suggested credit line for public demos, posts or derivative works:
+
+    Based on ESP32 iPhone Agent by Henry Yuan
+    https://github.com/onehumanbeing/esp32-iphone-agent
+
+Third-party components (each distributed under its own license; binaries are
+NOT committed to this repository and are installed by scripts/setup-tools.py):
+
+  * Arduino-ESP32 / ESP-IDF, NimBLE-Arduino  -- firmware toolchain
+  * Android SDK Platform-Tools (adb)        -- read-only device diagnostics
+  * scrcpy-server v3.3.1 (Genymobile)       -- read-only H.264 frames,
+                                               clipboard DATA channel only
+  * ffmpeg (static build)                   -- H.264 decode / MJPEG encode
+  * bleak, cryptography, pyserial, Pillow  -- computer-side Python runtime
+  * pytest, ruff                            -- development only
+
+Design note: adb / scrcpy NEVER inject input events into the phone. Every tap,
+key, scroll and stroke is emitted by the ESP32 as a BLE HID report; scrcpy's
+control channel is used only to set clipboard text, followed by a BLE HID
+Ctrl+V. See docs/agent-rules.md.

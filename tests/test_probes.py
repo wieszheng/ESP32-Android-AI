@@ -1,0 +1,69 @@
+"""Pytest adapter for the standalone offline regression probes.
+
+Every `scripts/*-probe.py` remains directly runnable (`python scripts/p1-probe.py`)
+and keeps its own assertion counter. This file only gives CI / `pytest -q` a
+uniform entry point: each probe runs in a fresh subprocess with an isolated
+ANDROID_AGENT_HOME so a test can never touch real pairing keys, intents,
+history or the calibration baseline.
+
+Real-device smoke scripts are deliberately NOT listed here: they need the
+ESP32 and the phone, and are run by hand (see docs/regression-2026-11-28.md).
+"""
+from __future__ import annotations
+
+import glob
+import os
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+
+# (pytest id, argv relative to ROOT). Offline-only by construction.
+JOBS: list[tuple[str, tuple[str, ...]]] = [
+    ("p1", ("scripts/p1-probe.py",)),
+    ("p1b", ("scripts/p1b-probe.py",)),
+    ("p1c", ("scripts/p1c-probe.py",)),
+    ("p0-89", ("scripts/p0-89-probe.py",)),
+    ("e-probe", ("scripts/e-probe.py",)),
+    ("g-probe", ("scripts/g-probe.py",)),
+    ("e9-offline", ("scripts/e9-hogp-check.py", "--offline")),
+    ("g-stroke-mock", ("scripts/g-stroke-smoke.py", "--transport", "mock")),
+    ("cli-vectors", ("-m", "host.cli_client", "--vectors",
+                     "docs/upstream-cli-vectors.json")),
+    ("setup-tools", ("scripts/setup-tools.py", "--offline", "--json")),
+    ("doctor-offline", ("scripts/doctor.py", "--offline", "--json")),
+]
+
+
+def _run(argv: tuple[str, ...]) -> subprocess.CompletedProcess:
+    env = os.environ.copy()
+    env["ANDROID_AGENT_TRANSPORT"] = "mock"
+    env["ANDROID_AGENT_HOME"] = tempfile.mkdtemp(prefix="androidagent-pytest-")
+    env["PYTHONPATH"] = str(ROOT) + os.pathsep + env.get("PYTHONPATH", "")
+    cmd = [sys.executable, *(str(ROOT / a) if a.endswith(".py") or a.endswith(".json")
+                            else a for a in argv)]
+    return subprocess.run(cmd, cwd=str(ROOT), env=env, capture_output=True,
+                          text=True, encoding="utf-8", errors="replace", timeout=300)
+
+
+@pytest.mark.parametrize("job_id,argv", JOBS, ids=[j[0] for j in JOBS])
+def test_offline_probe(job_id: str, argv: tuple[str, ...]) -> None:
+    r = _run(argv)
+    tail = (r.stdout or "").strip().splitlines()[-6:]
+    assert r.returncode == 0, (
+        f"{job_id} failed rc={r.returncode}\n"
+        + "\n".join(tail) + "\n" + (r.stderr or "")[-800:])
+
+
+def test_py_compile_all_python_sources() -> None:
+    files = sorted(glob.glob(str(ROOT / "host" / "*.py"))
+                   + glob.glob(str(ROOT / "scripts" / "*.py"))
+                   + glob.glob(str(ROOT / "tests" / "*.py")))
+    assert files
+    r = subprocess.run([sys.executable, "-m", "py_compile", *files],
+                       cwd=str(ROOT), capture_output=True, text=True, timeout=120)
+    assert r.returncode == 0, (r.stdout or "") + (r.stderr or "")

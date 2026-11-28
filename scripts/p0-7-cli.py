@@ -310,7 +310,7 @@ async def run(args):
         k, board_id = await phase1(addr, client_id, rec, board)
         await asyncio.to_thread(board.drain)
 
-        mark2 = board.mark()
+        board.mark()
         await asyncio.sleep(1.5)
         # K / client_id travel over stdin to a fresh process; never persisted.
         rec["reconnect"] = await asyncio.to_thread(run_phase2_subprocess, {
@@ -323,7 +323,6 @@ async def run(args):
         await asyncio.to_thread(board.drain)
 
         all_lines = board.since(mark1)
-        joined = "\n".join(all_lines)
         ev = rec["evidence"] = {}
         ev["paired_line"] = next((l for l in all_lines if "paired a new client" in l), None)
         ev["session_up_count"] = sum(1 for l in all_lines if "cli: session up" in l)

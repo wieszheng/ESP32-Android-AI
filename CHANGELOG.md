@@ -1,0 +1,95 @@
+# Changelog
+
+All notable changes to this project are documented here. Format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
+[Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+Version numbers track `host/config.py::SERVER_VERSION` / `pyproject.toml`.
+
+## [Unreleased]
+
+### Added
+
+- **P0-1 engineering base**: `pyproject.toml` (`requires-python>=3.10`, pinned
+  upper bounds, `dev` extra), root `LICENSE` / `NOTICE` (MIT + Henry Yuan
+  upstream attribution), `CHANGELOG.md`, first tag `v0.2.0`.
+- `tests/test_probes.py`: a pytest adapter that runs every standalone offline
+  probe in an isolated `ANDROID_AGENT_HOME`; ruff lint config and
+  `.github/workflows/ci.yml` (Ubuntu/Windows x Py 3.10/3.12, lint + regression).
+- **C group**: `scripts/setup-tools.py` (verify / optionally download adb,
+  scrcpy-server and ffmpeg; `ffmpeg -version` validation) and
+  `scripts/doctor.py` (one-shot read-only diagnosis of adb, HID Mouse+Keyboard,
+  HOGP bond, resolution, wakefulness, pair keys; opt-in CP210x serial and BLE
+  scan probes, never injects input).
+- _(pending: P0-2 observation contract, P0-3 device_status / stop)_
+
+## [0.2.0] - 2026-11-29
+
+The first tagged release. Everything below was verified on real hardware
+(ESP32-WROOM-32E, PHY110 / ColorOS 16, 1080x2376) plus a fully offline
+regression suite. The functional baseline is commit `f8d8854`; the local tag
+`v0.2.0` is placed on the P0-1 engineering-base commit that added the licence,
+packaging and CI files (no git remote is configured yet).
+
+### Added
+
+- **Encrypted CLI + dual central**: X25519 -> HKDF-SHA256 -> AES-128-GCM over
+  NimBLE vendor service `...0010`; Android HOGP and the computer-side CLI stay
+  connected at the same time. 180 s PAIR window, long-lived keys in
+  `%APPDATA%\androidagent` (never in the repository).
+- **Pure-Python MCP daemon** (`python -m host`, JSON-RPC 2.0 over stdio):
+  26 tools -- 14 device + 12 local -- with `ble` / `plain` / `mock` transports.
+- **Low-latency frames**: scrcpy v3.3.1 `raw_stream=true` bare Annex-B H.264 +
+  static ffmpeg, newest-frame memory read (0.0 ms vs 539 ms `screencap`),
+  `adb screencap` fallback, `video_status` with resolution-mismatch hints.
+- **Chinese / Unicode input**: scrcpy `SET_CLIPBOARD` (data only) + BLE HID
+  `Ctrl+V`; `paste_text` supports long text, multi-line text and emoji.
+  `type_text` stays strictly ASCII-only.
+- **Automatic reconnect**: fresh-process worker after a link drop, exponential
+  backoff with a 5 s WinRT ACL-release floor, no replay of interrupted commands
+  (P0-8 safety), `link_status` policy surface.
+- **Intent write side**: `intent_save/show/list/delete/run/export/import`,
+  0-1000 screen-unit recipes, dry-run, step caps, secret refusal.
+- **Dual-axis scroll + continuous strokes**: `scroll` Wheel lines + AC Pan,
+  host-side `path` (2-20 points) and `circle` (8-48 segments) discretised into
+  `press + N atomic move + release`, integer HID endpoints, report budget.
+- **Diagnostics**: E7 link-stress, E8 calibration drift / device-change health,
+  E9 Windows HOGP-takeover detection with actionable Chinese advice.
+- **Firmware safety**: P0-8 per-`conn_handle` CCCD accounting and CLI-only
+  disconnect handling; P0-9 strict `strtol`, control-character rejection,
+  `MOVE_MAX_UNITS` / `MOVE_MAX_REPORTS` / `CLI_PLAIN_CAP` budgets.
+- **Toolchain upgrade**: espressif32 8.0.0 / Arduino core 3.3.12 / IDF 5.5 /
+  GCC 14.2 / NimBLE-Arduino 2.6.0, `LongPathsEnabled=1`, zero compiler warnings.
+
+### Fixed
+
+- `unpair` split into `unpair-cli` (CLI pairing only, preserves the Android
+  HOGP bond) and full `unpair` (also `deleteAllBonds()`); `p0-7-cli.py` uses the
+  bond-preserving variant so no manual re-pairing is needed.
+- Plain GATT channel: removed the trailing `\n` in `PlainSession._send()` that
+  P0-9's control-character guard silently rejected; firmware now strips at most
+  one trailing CR/LF and logs rejections.
+- NimBLE 2.x advertising race: `ble_poll()` idempotently restarts advertising
+  every second while a central slot is free (Android connecting used to stop it
+  forever).
+- Windows HOGP takeover: `BluetoothCacheMode.UNCACHED` on WinRT plus E9
+  diagnosis when the OS exposes only cached standard HID services.
+
+### Verification
+
+Offline: `p1 61/61`, `p1b 73/73`, `p1c 56/56`, `p0-89 81/81`,
+`e-probe 84/84`, `g-probe 130/130`, `e9 --offline 11/11`,
+`g-stroke-smoke --transport mock 25/25`, upstream crypto vectors `20/20`.
+Real hardware: `p1-smoke PASS`, `p1-reconnect-smoke 10/10` (ble + plain),
+`scrcpy-smoke 22/22`, `e6-tools-smoke 56/56`, `e7-link-stress 32/32`,
+`e9` GATT 20 items complete, `calibration_health` baseline PHY110,
+`g-stroke-smoke --transport ble 29/29`, smiley drawn with `path` + `circle`.
+
+## [0.1.0] - 2026-11-27
+
+Initial ESP32-WROOM-32E Android AI Agent: BLE HOGP mouse/keyboard, serial and
+BLE command DSL, `adb screencap` frames, pointer calibration
+(`pixelsPerHidUnit=2.03973`, R2=0.999986), P0 hardware evidence in `docs/`.
+
+<!-- No git remote is configured yet; tags v0.1.0 / v0.2.0 are local only.
+     Add compare/release links here once the repository is published. -->

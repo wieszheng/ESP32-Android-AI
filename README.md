@@ -88,6 +88,24 @@ python -m platformio run -t upload                        # COM7
 >
 > **测试顺序坑（归因已修正）**：`p0-7-cli.py` 里的 `board.reset()` 只是 RTS 硬复位、物理断链；真正让 Android **不会自动重连**的是紧随其后的 `board.cmd("unpair")` → 固件 `ble_unpair()` = `cli_session_forget_all()` + `NimBLEDevice::deleteAllBonds()`（底层 `ble_store_clear()`），**把 Android 的 HOGP bond 一并清掉**。手机侧配对记录还在但板子不认，所以必须**手动连回**。判据：`adb shell dumpsys input | grep "ESP32 Agent"` 应看到 Mouse + Keyboard。跑 `keys` / `wake` / `calibrate` 前先确认它已恢复。完整回归记录见 `docs/regression-2026-11-28.md`。
 
+## 工程基座与开发（2026-11-29，P0-1）
+
+`pyproject.toml` 是依赖与工具配置的唯一权威（`requires-python>=3.10`、上界锁定、`dev` extra）；`requirements.txt` 保留为纯文本镜像。根 `LICENSE` / `NOTICE` 补齐 MIT 与上游 Henry Yuan 署名，`CHANGELOG.md` + 首个 tag `v0.2.0` 记录发版历史。
+
+```bash
+python -m pip install -e ".[dev]"          # 运行依赖 + pytest / ruff
+python -m pytest -q                        # 12 项适配：把全部离线 probe 包成 pytest 用例
+python -m ruff check .                     # 全项目 lint（E4/E7/E9/F）
+python scripts/setup-tools.py --check      # 校验 adb / scrcpy-server / ffmpeg，默认离线只读
+python scripts/setup-tools.py --download   # 可选：下载 platform-tools + 90 KB scrcpy server
+python scripts/setup-tools.py --offline --json   # CI 自检：缺二进制不判失败
+python scripts/doctor.py                   # 一次性只读体检：adb/HID/bond/分辨率/密钥
+python scripts/doctor.py --serial COM7 --ble    # 追加串口与 BLE 广播（默认不碰串口）
+python scripts/doctor.py --offline --json      # CI 本地自检
+```
+
+`doctor.py` **绝不发 `adb shell input`**（所有输入只经 BLE HID），串口探针遵循 CP210x 铁律（`open()` 前 `dtr=False; rts=False`）。`.github/workflows/ci.yml` 在 Ubuntu/Windows × Py 3.10/3.12 上跑 lint + 全量离线回归；真机 smoke 仍需手工执行（见上节）。
+
 ## P0 实测状态（OPPO Find X7 Ultra / PHY110 / ColorOS 16 / Android 16）
 
 | 项 | 结果 |
@@ -160,4 +178,4 @@ FLAG_SECURE 页面黑屏（GPU 级限制）、相对鼠标需标定、小目标�
 
 ## 许可证与署名
 
-派生自 **ESP32 iPhone Agent by Henry Yuan**（MIT）。按上游 `AGENTS.md` / `NOTICE` 要求保留 `Copyright (c) 2026 Henry Yuan`，并在 README、演示与公开帖子中署名本项目来源。
+派生自 **ESP32 iPhone Agent by Henry Yuan**（MIT）。按上游 `AGENTS.md` / `NOTICE` 要求保留 `Copyright (c) 2026 Henry Yuan`，并在 README、演示与公开帖子中署名本项目来源。根 `LICENSE`（双版权行）、`NOTICE`（上游出处与第三方组件说明）与 `firmware/LICENSE.upstream` / `firmware/NOTICE.upstream`（上游原文）共同满足该要求；发版历史见 `CHANGELOG.md`，首个 tag 为 `v0.2.0`。
