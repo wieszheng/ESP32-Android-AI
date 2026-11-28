@@ -39,12 +39,20 @@ from .session import CommandError, Reply
 MAX_ATTEMPTS = int(os.environ.get("ANDROID_AGENT_RECONNECT_MAX", "5"))
 BASE_DELAY_S = float(os.environ.get("ANDROID_AGENT_RECONNECT_DELAY", "0.4"))
 MAX_DELAY_S = float(os.environ.get("ANDROID_AGENT_RECONNECT_MAX_DELAY", "8.0"))
+# Windows/WinRT keeps the ACL of a hard-killed BLE worker alive for a few
+# seconds. A fresh process connecting immediately gets a cached HOGP-only GATT
+# database even with BluetoothCacheMode.UNCACHED, and start_notify(...0012)
+# fails with BleakCharacteristicNotFoundError. Measured on real hardware:
+# 0 s cooldown -> second worker fails; 5 s cooldown -> succeeds first try.
+# Enforce this floor on every reconnect attempt (including the first one).
+LINK_RELEASE_S = float(os.environ.get("ANDROID_AGENT_LINK_RELEASE_S", "5.0"))
 KEEPALIVE_S = float(os.environ.get("ANDROID_AGENT_KEEPALIVE", "5.0"))
 REPLAY = False          # never auto-replay an interrupted device command
 
 
 def _backoff(attempt: int) -> float:
-    return min(MAX_DELAY_S, BASE_DELAY_S * (2 ** max(0, attempt - 1)))
+    return max(LINK_RELEASE_S,
+               min(MAX_DELAY_S, BASE_DELAY_S * (2 ** max(0, attempt - 1))))
 
 
 @dataclass
@@ -67,6 +75,7 @@ class LinkState:
             "policy": {"max_attempts": MAX_ATTEMPTS,
                        "base_delay_s": BASE_DELAY_S,
                        "max_delay_s": MAX_DELAY_S,
+                       "link_release_s": LINK_RELEASE_S,
                        "keepalive_s": KEEPALIVE_S, "replay": REPLAY},
         }
 

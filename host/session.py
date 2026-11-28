@@ -232,8 +232,12 @@ class PlainSession(ReplyRouter):
         return obj
 
     async def _send(self, framed: str) -> None:
+        # A GATT write is already length-delimited: do NOT append a newline.
+        # The firmware's P0-9 command_push() rejects control characters, so a
+        # trailing '\n' silently dropped every plain-channel command (no reply,
+        # no serial mirror). See docs/regression-2026-11-28.md.
         await self.client.write_gatt_char(
-            C.CH_CMD, (framed + "\n").encode("utf-8"), response=True)
+            C.CH_CMD, framed.encode("utf-8"), response=True)
 
     async def close(self) -> None:
         try:

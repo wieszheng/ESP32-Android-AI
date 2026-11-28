@@ -108,7 +108,7 @@ adb shell dumpsys bluetooth_manager | grep -E "ConnectionState|ESP32"
 | `scripts/p1-probe.py` | **54/54**（工具数 16→22→24，含真实 stdio 子进程往返） |
 | `scripts/p1b-probe.py` | **73/73**（P0-9 边界、`intent_*` 写入、自动重连策略） |
 | `scripts/p1c-probe.py` | **56/56**（scrcpy 帧源、SET_CLIPBOARD 线格式、`paste_text`） |
-| `scripts/p0-89-probe.py` | **58/58**（当时）→ **70/70**（espressif32 8.0.0 / NimBLE 2.6.0 升级后新增 12 条 2.x 迁移守卫）；固件断连安全 / 边界的静态守卫 + 可执行策略模型 |
+| `scripts/p0-89-probe.py` | **58/58**（当时）→ **70/70**（espressif32 8.0.0 / NimBLE 2.6.0 升级后 +12 条 2.x 迁移守卫）→ **76/76**（A 组修复后 +6 条 plain/重连守卫）；固件断连安全 / 边界的静态守卫 + 可执行策略模型 |
 | `python -m host.cli_client --vectors docs/upstream-cli-vectors.json` | **20/20** |
 
 ### 真机 / 构建
@@ -182,14 +182,45 @@ adb shell dumpsys bluetooth_manager | grep -E "ConnectionState|ESP32"
 最终：`python -m host`（默认 ble，24 工具）`initialize` / `device_info` /
 `link_status` 全通（`connected=true, backend=worker, reconnects=0`）；
 经加密 CLI 发 `wake` → `woke:true, sent=2, failed=0`，Android HID 设备号
-稳定不变。离线回归 p1 54/54、p1b 73/73、p1c 56/56、p0-89 **70/70**
-（守卫扩展为同时覆盖主循环自愈，计数不变）、上游向量 20/20。
+稳定不变。离线回归 p1 54/54、p1b 73/73、p1c 56/56、p0-89 **76/76**
+（+6 条 plain 通道 / 重连防回归守卫）、上游向量 20/20。
 
-#### 遗留（不阻塞）
+#### 同日 22:37 追加：A 组遗留缺陷已修复（归因更正）
 
-- `plain` (`...0000`) 调试通道在「NimBLE 2.x + Windows HOGP 接管」组合下
-  写入/CCCD 不通：Uncached 连接后特征齐全、`write_gatt_char` 成功，但板子
-  串口无 `2 ok` 镜像、BLE notify 收不到回复；加密 CLI `...0010` 正常。
-  因此 `p1-reconnect-smoke.py --transport plain` 只 **1/2**（`initialize` PASS），
-  未恢复历史 10/10。默认 ble 通道不受影响。
-- `unpair` 语义优化暂不做（用户决定）。
+**此前把 plain 通道记成「NimBLE 2.x + WinRT 缓存组合下不通」，归因是错的。**
+真因是 P0-9 引入的回归：`host/session.py::PlainSession._send()` 把
+`(framed + "\n")` 写进 `...0000/0001`，而 GATT 写自带长度边界、不需要换行；
+固件 `command_push()` 按 P0-9 规则把 `\n` 当控制字符**静默拒绝**，于是
+`write_gatt_char` 成功但命令不入队，既无 notify 回复也无串口镜像。串口本地
+通道先按 `\r\n` 分帧、加密 CLI 帧内明文不带换行，所以两者一直正常。
+
+修复：
+
+- `host/session.py`：plain 写入去掉尾部 `\n`。
+- `firmware/src/command.cpp`：`command_push()` 剥掉**至多一个**尾部 CR/LF
+  （兼容上游/旧调试客户端），中间控制字符仍一律拒绝；拒绝时打印
+  `cmd: reject control 0x%02x ...`，不再静默失败。
+- 真机三情形验证：不带换行 / 尾部 LF / 尾部 CRLF 均回 `ok` 且有串口镜像；
+  `4 info\n5 unpair` 被拒并打印 `cmd: reject control 0x0a at 6 (origin a)`。
+
+**重连 6/7 的根因也不是通道问题**：Windows/WinRT 在 `taskkill /F` 硬杀
+worker 后需要数秒释放 ACL，此期间新进程即使 `UNCACHED` 也只拿到缓存的
+HOGP 服务列表，`start_notify(...0012)` 报
+`BleakCharacteristicNotFoundError`。实测 0 s 冷却失败、5 s 冷却一次成功。
+
+- `host/resilience.py`：新增 `LINK_RELEASE_S=5.0`（环境变量可覆盖），
+  `_backoff()` 对所有重连尝试加该下限；`link_status.policy` 暴露该值。
+- `scripts/p1-reconnect-smoke.py`：默认通道改 `ble`（生产加密 CLI）；ble
+  不再把 `ANDROID_AGENT_HOME` 指向空临时目录（否则 worker 要重新 PAIR，而
+  PAIR 窗口只在开机后 3 分钟）；`--settle` 调到 30 s；`taskkill` 输出用
+  `errors="replace"` 消除中文 Windows 的 GBK 解码噪声。
+- `scripts/p0-89-probe.py`：+6 条静态守卫，**70/70 → 76/76**。
+
+**结果**：`p1-reconnect-smoke.py` 默认 ble 与 `--transport plain` 均
+**10/10**（worker PID 变化、`reconnects=1`、daemon 不重启）；
+`python -m host` 默认 ble 24 工具全通、`wake` 成功；Android HID
+（Mouse+Keyboard）与双 central 稳定；离线 p1 54/54、p1b 73/73、
+p1c 56/56、p0-89 **76/76**、向量 20/20。固件只 `upload` 不 `erase`，
+bond 与 CLI 密钥保留。
+
+**其余暂不做**：`unpair` 语义优化（用户决定）。

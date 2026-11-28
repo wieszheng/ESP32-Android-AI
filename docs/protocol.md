@@ -21,6 +21,13 @@
 
 不带 `WRITE_ENC`（上游带），方便在未配对时用任意 BLE 工具调试。
 
+> **写入不要带换行**：GATT 特征写自带长度边界，`0001` 的值就是完整的
+> `<id> <command>`。固件 `command_push()` 会剥掉**至多一个**尾部 `CR`/`LF`
+> （兼容上游/旧调试客户端），但命令中间的任何控制字符（含 `\n`）一律拒绝，
+> 并打印 `cmd: reject control ...`。串口调试通道由本地按 `\r`/`\n` 分行后
+> 再入队，两者语义不同。`host/session.py::PlainSession` 曾因追加 `\n` 让整条
+> 命令被静默丢弃，2026-11-28 已修复（见 `docs/regression-2026-11-28.md`）。
+
 ### 串口调试通道（`DEBUG_SERIAL=1`）
 
 `pio device monitor`（115200 8N1）里输入一行 `<id> <command>`，会进入与

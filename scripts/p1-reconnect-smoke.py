@@ -5,8 +5,11 @@ Only READ-ONLY board commands are used (info / status / ping), so this test
 never touches the Android HID subscription -- it works even before the P0-8
 firmware fix is flashed.
 
+Default transport is ble (the production encrypted ...0010 channel).
+--transport plain exercises the ...0000 debug GATT channel.
+
 Flow:
-  1. start `python -m host` (transport=plain -> BLE link lives in a child
+  1. start `python -m host` (the BLE link lives in a child
      `host.link_worker` process)
   2. device_info + link_status -> healthy, note the worker pid
   3. hard-kill that worker process (simulates a dropped BLE link)
@@ -15,6 +18,7 @@ Flow:
 
     python scripts/p1-reconnect-smoke.py
     python scripts/p1-reconnect-smoke.py --address 8C:94:DF:46:00:1A
+    python scripts/p1-reconnect-smoke.py --transport plain
 """
 from __future__ import annotations
 
@@ -93,8 +97,10 @@ class Daemon:
 def kill_worker(pid: int) -> bool:
     """Hard-kill the link worker (fresh-process reconnect territory)."""
     if os.name == "nt":
+        # Chinese Windows prints GBK "成功: 已终止 PID ..."; strict utf-8
+        # decode used to blow up the reader thread and hide the real failure.
         r = subprocess.run(["taskkill", "/F", "/PID", str(pid)],
-                           capture_output=True, text=True)
+                           capture_output=True, text=True, errors="replace")
         return r.returncode == 0
     os.kill(pid, 9)
     return True
@@ -102,18 +108,27 @@ def kill_worker(pid: int) -> bool:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--transport", default="plain", choices=["plain", "ble"])
+    ap.add_argument("--transport", default="ble", choices=["ble", "plain"],
+                    help="default ble (production encrypted CLI); plain exercises ...0000")
     ap.add_argument("--address", default="", help="pin the board BLE address")
-    ap.add_argument("--settle", type=float, default=12.0,
-                    help="seconds to wait for the background reconnect")
+    ap.add_argument("--settle", type=float, default=30.0,
+                    help="seconds to wait for the background reconnect "
+                         "(WinRT ACL release cooldown + ~12s uncached GATT discovery)")
     a = ap.parse_args()
 
     env = os.environ.copy()
     env["ANDROID_AGENT_TRANSPORT"] = a.transport
-    env["ANDROID_AGENT_HOME"] = tempfile.mkdtemp(prefix="androidagent-reconn-")
+    # The encrypted CLI is PAIR-once / HELLO-only, and PAIR is only allowed in
+    # the 3-minute window after a board reset. An isolated EMPTY home would make
+    # every ble smoke depend on that window (worker cannot re-pair afterwards),
+    # so only the keyless plain debug channel gets a throwaway home. ble reuses
+    # the real identity read-only; this smoke only issues read-only tools.
+    if a.transport == "plain":
+        env["ANDROID_AGENT_HOME"] = tempfile.mkdtemp(prefix="androidagent-reconn-")
     env["PYTHONPATH"] = str(ROOT) + os.pathsep + env.get("PYTHONPATH", "")
-    env["ANDROID_AGENT_RECONNECT_DELAY"] = "0.4"
-    env["ANDROID_AGENT_RECONNECT_MAX_DELAY"] = "1.5"
+    # Use the production reconnect policy. resilience.py enforces a WinRT ACL
+    # release cooldown before every fresh worker, so forcing sub-second backoff
+    # here would only make the smoke race the Bluetooth stack.
     if a.address:
         env["ANDROID_AGENT_BLE_ADDRESS"] = a.address
 

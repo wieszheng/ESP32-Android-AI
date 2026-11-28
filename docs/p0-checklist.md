@@ -195,7 +195,7 @@ python scripts/p0-7-cli.py            # 自动复位重开 3 分钟配对窗口
 `connInfo.getConnHandle()` 区分中心设备；
 `ble_hid.cpp` 用 `hidPeers[]` 逐连接记录三个输入报告的 CCCD 订阅；
 `command.cpp` 断连时清空队列、取消 `holdUntil`、递增 `linkGeneration`。
-离线守卫 `scripts/p0-89-probe.py` **70/70**（含 2.x 迁移守卫），`python -m platformio run`
+离线守卫 `scripts/p0-89-probe.py` **76/76**（含 2.x 迁移守卫），`python -m platformio run`
 **SUCCESS**（espressif32 8.0.0 / NimBLE 2.6.0 / GCC 14.2，RAM 12.4% / Flash 50.4%，
 `-Wall` 零警告）。**尚未 `upload`**：烧录会硬复位打断 Android 蓝牙，且跨 IDF 大版本可能需重新配对。
 

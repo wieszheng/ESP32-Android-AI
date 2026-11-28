@@ -318,6 +318,31 @@ ck("command line: normal command accepted", line_ok("1 move 200 0 2"))
 ck("command line: 255 bytes fits the 256-byte buffer", line_ok("1 " + "x" * 253))
 ck("command line: 256 bytes is rejected", not line_ok("1 " + "x" * 254))
 
+# --- Part 1b: plain GATT channel + reconnect regression guards --------------
+# A trailing '\n' was once appended to every ...0000 write; P0-9 then rejected
+# it as a control character and silently dropped the command. The 2.x / WinRT
+# hard-kill race also needs an ACL release cooldown before a fresh worker.
+session_py = (ROOT / "host" / "session.py").read_text(encoding="utf-8")
+resilience_py = (ROOT / "host" / "resilience.py").read_text(encoding="utf-8")
+smoke_py = (ROOT / "scripts" / "p1-reconnect-smoke.py").read_text(encoding="utf-8")
+
+ck("plain GATT write is NOT newline-terminated",
+   "C.CH_CMD, framed.encode(\"utf-8\"), response=True" in session_py and
+   "(framed + \"\\n\")" not in session_py)
+ck("firmware strips at most one trailing CR/LF from a GATT line",
+   "line[n - 1] == '\\n'" in command and
+   "line[n - 1] == '\\r'" in command)
+ck("firmware still rejects embedded control chars",
+   "if (ch < 32 || ch == 127)" in command)
+ck("rejected control chars are logged instead of silently dropped",
+   "cmd: reject control" in command)
+ck("reconnect enforces a WinRT ACL-release cooldown",
+   "LINK_RELEASE_S" in resilience_py and
+   "max(LINK_RELEASE_S," in resilience_py)
+ck("reconnect smoke defaults to ble and keeps the real identity home",
+   'default="ble"' in smoke_py and
+   'if a.transport == "plain":' in smoke_py)
+
 failed = [n for n, ok, _ in CHECKS if not ok]
 for name, ok, detail in CHECKS:
     if not ok:

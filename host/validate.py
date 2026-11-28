@@ -4,8 +4,10 @@ The firmware command DSL is a plain ``"<id> <cmd> <args>\\n"`` line with a
 256-byte buffer (firmware/src/config.h CMD_MAX). Anything reaching
 ``session.command()`` must therefore be finite, bounded, and free of control
 characters -- a newline in a tool argument would otherwise smuggle a second
-command into the board. All rules live here so actions.py / daemon.py never
-have to guess.
+command into the board. The line terminator above is serial framing only: a
+BLE GATT write is already length-delimited and must NOT carry a trailing
+newline (the firmware strips at most one trailing CR/LF for old clients).
+All rules live here so actions.py / daemon.py never have to guess.
 
 Policy: reject malformed input (wrong type, NaN/Inf, control characters),
 clamp out-of-range numeric values, and never silently truncate text.

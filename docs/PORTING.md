@@ -212,9 +212,10 @@ Windows 需启用 `HKLM\SYSTEM\CurrentControlSet\Control\FileSystem\LongPathsEna
 可用一次性 `sitecustomize` 旁路锁（只放进本次编译的 `PYTHONPATH`，不改任何
 PlatformIO 安装文件）。
 
-**状态**：源码已适配、静态守卫 `scripts/p0-89-probe.py` **70/70**（新增 12 条
-2.x 迁移守卫）；2026-11-28 已完成 `erase + upload` 真机烧录并重新配对，
-Android 自动重连后双 central (`peers: 2`) 与 HID 均验证通过。
+**状态**：源码已适配、静态守卫 `scripts/p0-89-probe.py` **76/76**（12 条
+2.x 迁移守卫 + 6 条 plain/重连防回归守卫）；2026-11-28 已完成
+`erase + upload` 真机烧录并重新配对，Android 自动重连后双 central
+(`peers: 2`) 与 HID 均验证通过。
 
 ## 11. 烧录后新发现的两个 2.x 坑（已修复）
 
@@ -226,5 +227,8 @@ Android 自动重连后双 central (`peers: 2`) 与 HID 均验证通过。
   `BTHPORT\Parameters\Devices` 留下设备记录并缓存旧特征句柄，导致
   `get_gatt_services_async` 超时或 notify 订阅失效。host 侧统一用
   `cli_client.ble_connect_kwargs()` 传 `BluetoothCacheMode.UNCACHED`。
-- **plain `...0000` 调试通道**在上述组合下仍不通（写入无串口镜像、无 notify
-  回复），默认加密 CLI `...0010` 正常。详见 `docs/regression-2026-11-28.md`。
+- **plain `...0000` 调试通道**此前记为「不通」，**归因已更正并修好**：真因是
+  host 在 GATT 写入尾部多加 `\n`，被 P0-9 的控制字符守卫静默拒绝，与
+  NimBLE 2.x / WinRT 缓存无关。另外「硬杀 worker 后重连失败」是 WinRT ACL
+  释放竞态，需 5 s 冷却（`resilience.py::LINK_RELEASE_S`）。详见
+  `docs/regression-2026-11-28.md` 末节。

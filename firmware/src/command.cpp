@@ -60,12 +60,24 @@ void command_on_disconnect() {
 
 bool command_push(char origin, const char *line, size_t n) {
   if (!line || n == 0 || n >= sizeof(Command::text)) return false;
-  // P0-9: the DSL is a single line. Reject control characters (NUL, CR/LF,
-  // tabs) at the transport boundary rather than letting them reach toInt()/
-  // typeText(). host/validate.py applies the same rule one layer earlier.
+  // A GATT characteristic write is already length-delimited, so host/session.py
+  // must NOT append a newline. Older/upstream debug clients may still terminate
+  // a line with CR/LF; strip at most one trailing CR/LF pair so those keep
+  // working. Control characters anywhere else (notably an embedded "\n2 unpair")
+  // are still rejected -- that is the P0-9 newline-injection guard.
+  // host/validate.py applies the same rule one layer earlier.
+  if (n > 0 && line[n - 1] == '\n') n--;
+  if (n > 0 && line[n - 1] == '\r') n--;
+  if (n == 0 || n >= sizeof(Command::text)) return false;
   for (size_t i = 0; i < n; i++) {
     unsigned char ch = (unsigned char)line[i];
-    if (ch < 32 || ch == 127) return false;
+    if (ch < 32 || ch == 127) {
+      // Never fail silently again: a rejected write used to look exactly like a
+      // dead GATT channel (no reply, no serial mirror, no error anywhere).
+      LOGF("cmd: reject control 0x%02x at %u (origin %c)\n",
+           ch, (unsigned)i, origin);
+      return false;
+    }
   }
   String s;
   s.concat(line, n);

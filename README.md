@@ -56,7 +56,7 @@ python -m host.cli_client --vectors docs/upstream-cli-vectors.json   # 20/20 上
 python scripts/p1-probe.py                               # P1 离线契约自检，54/54
 python scripts/p1b-probe.py                              # 第一批增强离线自检，73/73
 python scripts/p1c-probe.py                              # 第二批增强离线自检，56/56
-python scripts/p0-89-probe.py                            # 固件断连安全/边界/2.x 迁移离线自检，70/70
+python scripts/p0-89-probe.py                            # 固件断连安全/边界/2.x 迁移离线自检，76/76
 python -m host                                           # 启动 MCP server（默认 ble 加密通道）
 
 # 需要真机（手机 + 板子 + adb）
@@ -113,7 +113,7 @@ python -m platformio run -t upload                        # COM7
 | 检查 | 结果 |
 |---|---|
 | `py_compile host/*.py scripts/*.py` | PASS |
-| `p1-probe.py` / `p1b-probe.py` / `p1c-probe.py` / `p0-89-probe.py` | **54/54 · 73/73 · 56/56 · 70/70** |
+| `p1-probe.py` / `p1b-probe.py` / `p1c-probe.py` / `p0-89-probe.py` | **54/54 · 73/73 · 56/56 · 76/76** |
 | 上游 CLI 黄金向量 | **20/20** |
 | `p1-smoke.py --transport plain --with-actions` | 真机 PASS（`fw 0.1.0`、1080×2376 非 mock PNG、k 实测 2.02067） |
 | `p1-reconnect-smoke.py` | **10/10**，worker PID 两次变化、`reconnects>=1`，daemon 不重启 |
