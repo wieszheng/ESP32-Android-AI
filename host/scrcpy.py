@@ -124,6 +124,12 @@ class ScrcpySession:
         self._latest: tuple[bytes, int, int, float, float] | None = None
         self._frames = 0
         self._sequence = 0
+        # E8: remember the *original* decoder resolution. `_accept` resizes
+        # non-matching frames so taps still have a usable image, but a silently
+        # stretched frame would hide a device/resolution change. Expose both
+        # the raw size and a hint via status().
+        self._source_resolution: tuple[int, int] | None = None
+        self._resolution_mismatch = False
         self._server_proc: subprocess.Popen | None = None
         self._ff_proc: subprocess.Popen | None = None
         self._video_sock: socket.socket | None = None
@@ -302,13 +308,17 @@ class ScrcpySession:
     def _accept(self, jpeg: bytes) -> None:
         try:
             im = Image.open(io.BytesIO(jpeg)).convert("RGB")
+            raw_size = (im.width, im.height)
+            mismatch = raw_size != (C.SCREEN_W, C.SCREEN_H)
             # Safety net: coordinates must stay in physical pixel space.
-            if (im.width, im.height) != (C.SCREEN_W, C.SCREEN_H):
+            if mismatch:
                 im = im.resize((C.SCREEN_W, C.SCREEN_H), Image.BILINEAR)
             out = io.BytesIO()
             im.save(out, format="PNG")
             luma = self._mean_luma(im)
             with self._lock:
+                self._source_resolution = raw_size
+                self._resolution_mismatch = mismatch
                 self._latest = (out.getvalue(), im.width, im.height,
                                 luma, time.time())
                 self._frames += 1
@@ -370,12 +380,21 @@ class ScrcpySession:
     def status(self) -> dict:
         with self._lock:
             cur, frames = self._latest, self._frames
+            raw, mismatch = self._source_resolution, self._resolution_mismatch
         return {
             "enabled": self.enabled, "mock": self.mock,
             "ready": self._ready.is_set(), "ffmpeg": self._ffmpeg,
             "frames": frames,
             "lastFrameAgeS": round(time.time() - cur[4], 2) if cur else None,
             "resolution": [cur[1], cur[2]] if cur else None,
+            "sourceResolution": list(raw) if raw else None,
+            "resolutionMismatch": mismatch,
+            "calibrationHint": (
+                f"视频源分辨率 {raw[0]}x{raw[1]} 与标定时 "
+                f"{C.SCREEN_W}x{C.SCREEN_H} 不符：已临时缩放取帧，"
+                "请重新标定并同步 host/config.py 的 SCREEN_W/H "
+                "(python -m host.calibration_health)。"
+                if mismatch and raw else None),
             "port": C.SCRCPY_PORT, "maxSize": C.SCRCPY_MAX_SIZE,
             "powerOn": C.SCRCPY_POWER_ON, "rawStream": True,
             "cleanup": False, "error": self._error,

@@ -13,6 +13,7 @@ from typing import Any
 
 from . import config as C
 from . import validate as V
+from . import calibration_health as CH
 from .frame_source import FrameSource
 from .pointer import delta_px_to_hid
 from .session import CommandError, ReplyRouter
@@ -37,6 +38,18 @@ class Actions:
         self.pointer = pointer
         self.frames = frames
         self.scrcpy = scrcpy
+        # E8: one read-only adb probe per runtime, reused by device_info and
+        # calibrate. Mock mode never touches adb and never writes a baseline.
+        self._cal_probe: dict | None = None
+        self._cal_probe_done = False
+
+    def _calibration_health(self, k_measured: float | None = None) -> dict:
+        if not self._cal_probe_done:
+            self._cal_probe_done = True
+            if not self.frames.mock:
+                self._cal_probe = CH.probe_device()
+        return CH.assess(k_measured=k_measured, probe=self._cal_probe,
+                        ensure_baseline=not self.frames.mock)
 
     async def _cmd(self, line: str) -> Any:
         # P0-9: every generated command passes the same length/control-char
@@ -68,7 +81,8 @@ class Actions:
         return {"cmd": "ok", "hid": "paired", "video": "live",
                 "fw": info.get("fw"), "board": info.get("board"),
                 "diag": diag, "status": dict(self.session.status),
-                "transport": C.TRANSPORT}
+                "transport": C.TRANSPORT,
+                "calibration": self._calibration_health()}
 
     # --- pointer actions -----------------------------------------------------
     async def tap(self, x: float, y: float, count: int = 1,
@@ -143,7 +157,7 @@ class Actions:
         paste itself is a normal BLE HID key combo, so the phone still sees a
         genuine HID keyboard. See host/scrcpy.py.
         """
-        raw = V.text_safety(text)
+        raw = V.clipboard_text(text)
         if not raw:
             raise CommandError("paste_text: empty text")
         if self.scrcpy is not None:
@@ -156,6 +170,7 @@ class Actions:
         await self._cmd(f"key {key}")
         self.frames.wait_settled()
         return {"changed": True, "chars": len(raw),
+                "lines": raw.count("\n") + 1,
                 "ascii_only": all(32 <= ord(ch) < 127 for ch in raw),
                 "clipboard": clip, "pasteKey": key,
                 "method": "SET_CLIPBOARD (data only) + BLE HID Ctrl+V"}
@@ -203,4 +218,5 @@ class Actions:
                 "k_measured": round(k_measured, 5),
                 "delta": round(delta, 5), "ok": abs(delta) < 0.05,
                 "observed": [round(v, 3) for v in observed],
+                "health": self._calibration_health(k_measured),
                 "note": "full recalibration: scripts/calibrate-focus.py"}

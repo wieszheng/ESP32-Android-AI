@@ -44,6 +44,10 @@ PAIR_KEY_FILE = AGENT_HOME / "pair_key.bin"
 HISTORY_FILE = AGENT_HOME / "history.jsonl"
 INTENTS_FILE = AGENT_HOME / "intents.json"
 MEMORY_FILE = AGENT_HOME / "MEMORY.md"
+# E8: device/resolution baseline + last formal calibration timestamp. Kept in
+# AGENT_HOME (never in docs/) so a --quick self-check cannot overwrite the
+# committed calibration evidence in docs/calibration-*.csv/json.
+CALIBRATION_META_FILE = AGENT_HOME / "calibration-meta.json"
 
 # --- pointer calibration (STEP=2 linear region, docs/calibration.md) --------
 PIXELS_PER_HID_UNIT = 2.03973      # k in d(px) = k*N + b
@@ -58,6 +62,19 @@ WAKE_SETTLE_S = 0.30
 ACTION_SETTLE_S = 0.18
 TYPE_CHUNK = 48                    # chars per `type` command (4 s firmware budget)
 AIM_TOLERANCE_PX = 6.0
+
+# --- E8: calibration drift / device-change health ---------------------------
+# Formal k is PIXELS_PER_HID_UNIT above (STEP=2, R2=0.999986,
+# docs/calibration.md). `calibrate.py --quick` measures a DIFFERENT SPEED and
+# is a link self-check only (k≈2.15), so a small delta is expected and must
+# produce a warning, never a silent pass.
+CALIBRATION_WARN_DELTA = float(os.environ.get(
+    "ANDROID_AGENT_CALIBRATION_WARN_DELTA", "0.05"))
+CALIBRATION_DRIFT_DELTA = float(os.environ.get(
+    "ANDROID_AGENT_CALIBRATION_DRIFT_DELTA", "0.15"))
+CALIBRATION_MAX_AGE_DAYS = float(os.environ.get(
+    "ANDROID_AGENT_CALIBRATION_MAX_AGE_DAYS", "30"))
+CALIBRATION_FORMAL_SOURCE = "docs/calibration.md (STEP=2, R2=0.999986)"
 
 # --- BLE / daemon ------------------------------------------------------------
 BASE_UUID = "6e400001-a9e8-4b1b-9c39-6d6f8a3c"
@@ -107,6 +124,9 @@ SCRCPY_POWER_ON = os.environ.get("ANDROID_AGENT_SCRCPY_POWER_ON", "0").strip().l
 SCRCPY_FRAME_MAX_AGE_S = 3.0
 SCRCPY_CONNECT_TIMEOUT_S = 8.0
 SCRCPY_CLIPBOARD_MAX_BYTES = (1 << 18) - 14   # scrcpy MESSAGE_MAX_SIZE - 14
+# Optional server log (e.g. E6 smoke asserts "Device clipboard set"). Unset in
+# production; never written into the repository.
+SCRCPY_LOG_FILE = os.environ.get("ANDROID_AGENT_SCRCPY_LOG", "").strip() or None
 
 # SET_CLIPBOARD (type 9) carries clipboard DATA only; the actual paste is a
 # BLE HID Ctrl+V. adb/scrcpy never inject an input event.

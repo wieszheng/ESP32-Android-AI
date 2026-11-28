@@ -11,6 +11,15 @@ All rules live here so actions.py / daemon.py never have to guess.
 
 Policy: reject malformed input (wrong type, NaN/Inf, control characters),
 clamp out-of-range numeric values, and never silently truncate text.
+
+Two different text policies (E6):
+  * ``text_safety`` / ``plain_text``  -> text appended to a firmware command
+    line. Control characters (including LF) would smuggle a second command,
+    so ALL of them are refused.
+  * ``clipboard_text``               -> text carried by scrcpy's binary,
+    length-prefixed SET_CLIPBOARD message. It never touches the firmware
+    command parser, so multi-line text (TAB/LF/CR) is legitimate and must be
+    preserved; only true control characters (NUL, ESC, DEL, C1) are refused.
 """
 from __future__ import annotations
 
@@ -117,6 +126,30 @@ def text_safety(value: Any, name: str = "text",
     for ch in s:
         o = ord(ch)
         if o < 32 or o == 127:
+            raise CommandError(f"{name}: control character U+{o:04X} is not allowed")
+    return s
+
+
+_CLIPBOARD_WHITESPACE = frozenset("\t\n\r")
+
+
+def clipboard_text(value: Any, name: str = "text",
+                   max_len: int = MAX_TEXT_LEN) -> str:
+    """Text destined for the phone clipboard (NOT a firmware command line).
+
+    Multi-line text is legitimate here: TAB/LF/CR are preserved so Chinese
+    long text, paragraphs and code snippets paste exactly as given. NUL, ESC,
+    DEL and C1 controls are still refused. ``type_text`` keeps the stricter
+    ``text_safety()`` because its payload is appended to a firmware command.
+    """
+    s = str(value)
+    if len(s) > max_len:
+        raise CommandError(f"{name}: too long ({len(s)} > {max_len})")
+    for ch in s:
+        o = ord(ch)
+        if ch in _CLIPBOARD_WHITESPACE:
+            continue
+        if o < 32 or o == 127 or 0x80 <= o <= 0x9F:
             raise CommandError(f"{name}: control character U+{o:04X} is not allowed")
     return s
 

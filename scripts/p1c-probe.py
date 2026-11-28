@@ -212,11 +212,20 @@ async def daemon_checks() -> None:
     ck("paste_text documents the method",
        "SET_CLIPBOARD" in d.get("method", ""), str(d.get("method")))
 
+    # E6: a clipboard payload is length-prefixed binary, so LF/TAB/CR are
+    # legitimate multi-line text (unlike a firmware `type` command line).
+    mtext = "第一行\n第二行\t三"
+    r = await rpc(srv, 3, "tools/call",
+                  {"name": "paste_text", "arguments": {"text": mtext}})
+    d = text_of(r) if not r["result"].get("isError") else {}
+    ck("paste_text preserves multiline clipboard text",
+       not r["result"].get("isError") and d.get("lines") == 2 and
+       d.get("chars") == len(mtext), str(d)[:200])
+
     for i, (label, bad) in enumerate([
-            ("newline", "a\nb"),
             ("NUL", "a\x00b"),
             ("empty", ""),
-            ("overlong", "x" * (V.MAX_TEXT_LEN + 1))], 3):
+            ("overlong", "x" * (V.MAX_TEXT_LEN + 1))], 4):
         r = await rpc(srv, i, "tools/call",
                       {"name": "paste_text", "arguments": {"text": bad}})
         ck(f"paste_text rejects {label}", r["result"].get("isError") is True)

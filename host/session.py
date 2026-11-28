@@ -10,10 +10,12 @@ import asyncio
 import json
 import os
 import re
+import sys
 from dataclasses import dataclass
 from typing import Optional
 
 from . import config as C
+from . import hogp_guard as HG
 
 
 @dataclass
@@ -85,6 +87,30 @@ class ReplyRouter:
         pass
 
 
+# --- E9: HOGP-aware discovery helpers ---------------------------------------
+
+async def _find_board_checked() -> str:
+    """find_board() with an actionable hint when Windows cached the HOGP name."""
+    from . import cli_client as cc
+    try:
+        return await cc.find_board(C.SCAN_TIMEOUT_S)
+    except Exception as e:
+        raise CommandError(HG.decorate_scan_error(e)) from e
+
+
+def _warn_incomplete(diag: dict) -> None:
+    """Non-conclusive GATT gaps warn on stderr but do not abort a good link.
+
+    Only a clear HOGP takeover aborts immediately; a backend that exposes the
+    agent service but omits one characteristic still deserves a loud hint.
+    """
+    if diag.get("incomplete") and not diag.get("empty") \
+            and not diag.get("takeover"):
+        sys.stderr.write("[androidagent] hogp warning: " +
+                         HG.format_advice(diag) + "\n")
+        sys.stderr.flush()
+
+
 # --- identity persistence ---------------------------------------------------
 
 def _load_identity() -> tuple[bytes, Optional[bytes]]:
@@ -151,9 +177,17 @@ class BleSession(ReplyRouter):
         from bleak import BleakClient
         from . import cli_client as cc
 
-        addr = await cc.find_board(C.SCAN_TIMEOUT_S)
+        addr = await _find_board_checked()
         client = BleakClient(addr, timeout=C.BLE_TIMEOUT_S)
-        await client.connect(**cc.ble_connect_kwargs())
+        try:
+            await client.connect(**cc.ble_connect_kwargs())
+        except Exception as e:
+            raise CommandError(HG.decorate_connect_error(e)) from e
+        diag = HG.inspect_client(client, "ble")
+        if HG.should_abort(diag) and diag["takeover"]:
+            await client.disconnect()
+            raise CommandError(HG.format_advice(diag))
+        _warn_incomplete(diag)
         link = cc.Link(client)
         await link.start()
 
@@ -173,6 +207,7 @@ class BleSession(ReplyRouter):
             sess = await cc.hello(link, client_id, k, 6.0)
 
         obj = cls(client, link, sess, client_id, k)
+        obj.hogp = diag
         obj._reader_task = asyncio.create_task(obj._read_loop())
         return obj
 
@@ -218,10 +253,19 @@ class PlainSession(ReplyRouter):
         from bleak import BleakClient
         from . import cli_client as cc
 
-        addr = await cc.find_board(C.SCAN_TIMEOUT_S)
+        addr = await _find_board_checked()
         client = BleakClient(addr, timeout=C.BLE_TIMEOUT_S)
-        await client.connect(**cc.ble_connect_kwargs())
+        try:
+            await client.connect(**cc.ble_connect_kwargs())
+        except Exception as e:
+            raise CommandError(HG.decorate_connect_error(e)) from e
+        diag = HG.inspect_client(client, "plain")
+        if HG.should_abort(diag) and diag["takeover"]:
+            await client.disconnect()
+            raise CommandError(HG.format_advice(diag))
+        _warn_incomplete(diag)
         obj = cls(client)
+        obj.hogp = diag
         await client.start_notify(
             C.CH_REPLY, lambda _c, d: obj._deliver(bytes(d).decode("utf-8", "replace")))
         try:

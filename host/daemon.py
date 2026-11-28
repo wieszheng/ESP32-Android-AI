@@ -18,6 +18,7 @@ from . import config as C
 from . import session as S
 from . import resilience as R
 from . import intents as IT
+from . import calibration_health as CH
 from .actions import Actions
 from .frame_source import FrameSource
 from .pointer import Pointer
@@ -212,10 +213,21 @@ class Runtime:
         # non-blocking; capture() falls back to screencap until the first
         # decoded frame arrives. Mock mode keeps a no-op session so the
         # offline contract probe still exercises paste_text.
-        self.scrcpy = ScrcpySession(mock=self.mock)
+        self.scrcpy = ScrcpySession(mock=self.mock,
+                                    log_path=C.SCRCPY_LOG_FILE)
         self.scrcpy.start()
         self.frames.attach_scrcpy(self.scrcpy)
         self.actions = Actions(self.session, self.pointer, self.frames, self.scrcpy)
+        # E8: surface drift / stale / device-change hints at startup. The adb
+        # probe is read-only and off in mock mode; a failure must never prevent
+        # the MCP server from serving tools.
+        if not self.mock:
+            try:
+                health = await asyncio.to_thread(CH.startup_assess)
+                for hint in health["hints"]:
+                    _log(f"calibration: {hint}")
+            except Exception as e:
+                _log(f"calibration check skipped: {type(e).__name__}: {e}")
 
     async def call(self, name: str, args: dict) -> dict:
         args = args or {}
