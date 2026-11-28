@@ -149,8 +149,8 @@ MCP `tools/call(screenshot)` 会把它转成 `{type:"image", data, mimeType}` + 
 | `strict mode` | `ANDROID_AGENT_OBSERVATION_STRICT=1` 时动作未带 id |
 
 成功后观察立即失效，强制「截图 → 一个动作 → 新截图验证」；**动作失败不消费**，
-可用同一 id 重试。默认宽松模式（不传 id 与旧版完全一致，26 工具 / `intent_run`
-回放 / 全部真机 smoke 不受影响），但外部 Agent 应主动传 id；`device_status`
+可用同一 id 重试。默认宽松模式（不传 id 与旧版完全一致，既有工具 /
+`intent_run` 回放 / 全部真机 smoke 不受影响），但外部 Agent 应主动传 id；`device_status`
 会报告当前模式。`intent_run` 是显式批量编排，内部步骤跳过绑定校验。
 
 实现：`host/observations.py`（纯状态与纯决策，可注入 `now` 做离线断言）、

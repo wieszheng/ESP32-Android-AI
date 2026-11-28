@@ -51,6 +51,13 @@ Version numbers track `host/config.py::SERVER_VERSION` / `pyproject.toml`.
 - Offline guards: `scripts/p0-observation-probe.py` (38/38) and
   `scripts/p0-status-probe.py` (40/40), both wired into the pytest adapter;
   `ruff check .` and `pytest -q` (14/14) pass. No firmware change / re-flash.
+- Real-device check (`ble`, no re-flash): daemon `ready transport=ble
+  tools=28`, `device_status` `connected=true` / `toolCount=28`, `stop` sent
+  firmware `reset` and got a reply (`released=true`, `error=null`, link kept),
+  `observation.activeCount=0` afterwards. `doctor.py --serial COM7` returned
+  `1 info => ok`. The phone's adb was offline (USB unplugged, wireless
+  refused), so e6 / g-stroke smoke was not re-run; E9 GATT discovery hit the
+  known WinRT timeout and produced its Chinese advice.
 
 ## [0.2.0] - 2026-11-29
 

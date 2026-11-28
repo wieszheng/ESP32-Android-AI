@@ -459,3 +459,47 @@ C（setup-tools / doctor）与 F（CHANGELOG / tag / 拆小步）仍待后续。
 两个小步提交。**仍待做**：C 组（`setup-tools.py` / `doctor.py`）、F 组
 （CHANGELOG / tag）、E7 的 `--screen-cycle` / `--dual-drop` 人工配合段，
 以及 P0-7 完整 verdict 择机补跑。
+
+> 2026-11-29 更新：上面「仍待做」里的 **C 组与 F 组已在 P0-1 完成**，
+> 详见下一节。
+
+---
+
+## P0 三步：工程基座 / observation 契约 / 能力协商急停（2026-11-29）
+
+对照 `shenlan-ai/esp32-android-agent` 的差距分析后按性价比做的三步，**全部只改
+电脑侧 Python 与工程文件，未动固件、未重新烧录**，bond / CLI 密钥 / 双 central
+全程保持。上文「仍待做」里的 C 组与 F 组（CHANGELOG / tag）已在 P0-1 一并完成。
+
+| 步骤 | 提交 | 内容 |
+|---|---|---|
+| P0-1 工程基座 | `3b359d2` + `773f6cd` | `pyproject.toml`（`>=3.10`、上界、`dev` extra、pytest/ruff、`androidagent` 入口）、`LICENSE` / `NOTICE`（MIT + Henry Yuan）、`CHANGELOG.md`、tag `v0.2.0`、`tests/test_probes.py`、`.github/workflows/ci.yml`、C 组 `setup-tools.py` / `doctor.py`；顺手清掉 5 个 lint 噪声并修回 LF 行尾 |
+| P0-2 observation | `372b826` | `host/observations.py` + `daemon.py` 绑定；`screenshot` 返回 4 个新字段，12 个输入工具接受 `observation_id`；严格模式 opt-in；`p0-observation-probe.py` 38/38 |
+| P0-3 状态/急停 | `c6ab2c7` | `host/capabilities.py` + `device_status` / `stop` 两个本地工具（26 → 28）；`p0-status-probe.py` 40/40；工具数硬断言 26 → 28 |
+
+### 离线验收
+
+`python -m ruff check .` 全绿；`python -m pytest -q` **14/14**（14 个用例分别是
+p1 62/62、p1b 73/73、p1c 56/56、p0-89 81/81、e-probe 84/84、g-probe 130/130、
+e9 `--offline` 11/11、g-stroke mock 25/25、cli 向量 20/20、p0-observation 38/38、
+p0-status 40/40、setup-tools `--offline`、doctor `--offline`、py_compile）。
+`setup-tools.py --check` 本机三项外部二进制全部 ok（adb 1.0.41 /
+scrcpy-server-v3.3.1 90,788 B / ffmpeg 9.0.2）；`doctor.py --offline --json` PASS。
+
+### 真机 / 环境验收
+
+| 判据 | 结果 |
+|---|---|
+| `python -m host`（ble）启动 | `ready transport=ble tools=28`，`initialize` 返回 `androidagent / 0.2.0` |
+| `device_status` | `transport=ble`、`link.connected=true`、`capabilities.toolCount=28`、`emergencyStop=stop` |
+| `link_status` | `connected=true`、`transport=ble` |
+| `stop`（经加密 CLI） | `stopped=true`、`hidRelease.released=true`（固件 `reset` 回 ok）、`error=null`、`linkConnected=true`；之后 `observation.activeCount=0` |
+| `doctor.py --serial COM7` 只读串口 | `1 info => ok {"fw":"0.1.0","board":"esp32-wroom32e"}`（DTR/RTS 前置低电平铁律） |
+| 手机 adb | **不在线**：`adb devices` 空、`adb connect 192.168.1.102:5555` 被拒（10061），故 e6 / g-stroke 等依赖手机的 smoke 本轮未重跑 |
+| `e9-hogp-check.py --transport ble` | 扫描到板子 `8C:94:DF:46:00:1A`，但 `get_gatt_services_async` 超时；E9 按设计给出中文「忘记设备 / 独立 dongle」建议。与 P0-7 完整 verdict 未取到是同一 WinRT 瞬时抖动，与纯 host 改动无关 |
+
+### 仍待做
+
+E7 `--screen-cycle` / `--dual-drop` 人工配合段、P0-7 完整 verdict（环境稳定时补跑）、
+手机重新在线后补跑 e6 / g-stroke 真机 smoke；P1 的接口抽象（`ScreenSource` /
+`Controller` / `DeviceSession`）、Web 工作台与 `TaskRunner` 属后续产品决策。

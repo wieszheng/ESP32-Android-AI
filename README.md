@@ -22,7 +22,10 @@
 
 ```
 README.md              本文件
-requirements.txt       Python 依赖（host + P0 取证脚本）
+pyproject.toml         依赖 / pytest / ruff 的唯一权威配置（requires-python>=3.10）
+requirements.txt       Python 依赖的纯文本镜像
+LICENSE / NOTICE       MIT + 上游 Henry Yuan 署名与第三方组件说明
+CHANGELOG.md           发版历史（首个 tag v0.2.0）
 firmware/              PlatformIO 工程（ESP32-WROOM-32E / Arduino / NimBLE）
   platformio.ini
   src/                 HOGP + 双 GATT service + 命令 DSL + 上游 portable 代码
@@ -43,10 +46,16 @@ host/                  单一 Python 电脑侧运行时（P1 + P1-enhanced）
   resilience.py        daemon 侧自动重连；被中断的设备命令不自动 replay
   calibration_health.py E8 标定漂移/过期/换机换分辨率告警（只读，基线存 AGENT_HOME）
   hogp_guard.py        E9 Windows HOGP 接管自动检测与中文处置建议
-  daemon.py            MCP JSON-RPC 2.0 over stdio，26 工具（14 设备 + 12 本地）
+  observations.py      P0-2 截图→动作绑定（60 s TTL / 消费 / 作废 / 分辨率变化）
+  capabilities.py      P0-3 能力协商纯数据（按键/修饰键与固件同源）
+  daemon.py            MCP JSON-RPC 2.0 over stdio，28 工具（14 设备 + 14 本地）
   __main__.py          python -m host 入口
   README.md            模块说明、运行方式、验证状态
-scripts/               P0 真机取证 + P1/E/G 组离线守卫与真机 smoke（全部可复现）
+scripts/               P0 真机取证 + P1/E/G/P0 组离线守卫与真机 smoke（全部可复现）
+  setup-tools.py       C 组：校验/下载 adb、scrcpy-server、ffmpeg
+  doctor.py            C 组：一次性只读体检（含 opt-in 串口 / BLE 探针）
+tests/test_probes.py   pytest 适配层：把全部离线 probe 包成 14 个用例
+.github/workflows/ci.yml Ubuntu/Windows × Py 3.10/3.12 的 lint + 离线回归
 docs/                  协议、P0 实测报告、清单、标定数据、上游协议原文、Agent 规则
 tools/                 截图证据 p0-captures/、adb、scrcpy-server、ffmpeg（多为 gitignore）
 ```
@@ -56,13 +65,17 @@ tools/                 截图证据 p0-captures/、adb、scrcpy-server、ffmpeg�
 ```bash
 pip install -r requirements.txt                              # bleak / cryptography / pyserial / Pillow
 python -m host.cli_client --vectors docs/upstream-cli-vectors.json   # 20/20 上游黄金向量
-python scripts/p1-probe.py                               # P1 离线契约自检，61/61
+python scripts/p1-probe.py                               # P1 离线契约自检，62/62
 python scripts/p1b-probe.py                              # 第一批增强离线自检，73/73
 python scripts/p1c-probe.py                              # 第二批增强离线自检，56/56
 python scripts/p0-89-probe.py                            # 固件断连安全/边界/2.x 迁移离线自检，81/81
 python scripts/e-probe.py                                # E 组离线守卫（E6/E7/E8/E9），84/84
 python scripts/g-probe.py                                # G 组离线守卫（双轴 scroll + path/circle），130/130
 python scripts/e9-hogp-check.py --offline                # E9 HOGP 诊断纯函数自检，11/11
+python scripts/p0-observation-probe.py                   # P0-2 observation 契约，38/38
+python scripts/p0-status-probe.py                        # P0-3 device_status / stop，40/40
+python -m pytest -q                                      # 14 项适配：一把跑完全部离线 probe
+python -m ruff check .                                   # 全项目 lint
 python -m host                                           # 启动 MCP server（默认 ble 加密通道）
 
 # 需要真机（手机 + 板子 + adb）
@@ -94,7 +107,7 @@ python -m platformio run -t upload                        # COM7
 
 ```bash
 python -m pip install -e ".[dev]"          # 运行依赖 + pytest / ruff
-python -m pytest -q                        # 12 项适配：把全部离线 probe 包成 pytest 用例
+python -m pytest -q                        # 14 项适配：把全部离线 probe 包成 pytest 用例
 python -m ruff check .                     # 全项目 lint（E4/E7/E9/F）
 python scripts/setup-tools.py --check      # 校验 adb / scrcpy-server / ffmpeg，默认离线只读
 python scripts/setup-tools.py --download   # 可选：下载 platform-tools + 90 KB scrcpy server
@@ -128,7 +141,7 @@ python scripts/doctor.py --offline --json      # CI 本地自检
 
 ## P1 已实现（纯 Python host 运行时）
 
-`python -m host` 启动 MCP server over stdio，暴露 **26 个工具（14 设备 + 12 本地）**，契约见 `docs/daemon-protocol.md`、Agent 策略见 `docs/agent-rules.md`。
+`python -m host` 启动 MCP server over stdio，暴露 **28 个工具（14 设备 + 14 本地）**，契约见 `docs/daemon-protocol.md`、Agent 策略见 `docs/agent-rules.md`。
 
 - **链路**：`ble`（默认，`...0010` 加密 CLI，首次 PAIR 后 K 落盘、重连只 HELLO）/ `plain`（`...0000` 明文调试）/ `mock`（离线）。
 - **眼睛**：`scrcpy-server v3.3.1` 以 `raw_stream=true` 输出裸 Annex-B H.264，`ffmpeg` 解码后只保留最新帧；`screenshot` 优先读内存里的帧（实测 ~0 ms），无新鲜帧或分辨率不符才回退 `adb exec-out screencap -p`（实测 539–2422 ms）。`max_size=0` 保持 1080×2376 物理像素，与标定坐标严格对齐。`video_status` 报告流水线健康度。
@@ -140,12 +153,26 @@ python scripts/doctor.py --offline --json      # CI 本地自检
 - **E 组真机覆盖（2026-11-28）**：`paste_text` 支持中文长文本与**多行**（剪贴板是二进制长度前缀消息，LF/TAB/CR 合法；`type_text` 仍严格拒绝所有控制字符）；`intent_*` / `video_status` 有真机端到端 smoke；断连压力 3 轮 + bond 长期保持；标定漂移/过期/换机换分辨率自动告警；Windows HOGP 接管自动检测并给出「忘记设备 / 独立 dongle」建议。
 - **G 组上游对齐（2026-11-29，纯 host 侧、未重新烧录）**：`scroll` 补齐**横向 AC Pan**（`amount` 纵向 wheel lines + `pan` 横向，各 −127…127；固件 `scroll V H` 一直是双参数，只是 host 写死 H=0）；新增 `path` / `circle` 连续笔画工具，把像素折线 / 圆离散成 `press` + N 条原子 `move` + `release`。上游 iOS Actor 的 `path` / `circle` 只存在于 App 层、固件命令表里没有，故在电脑侧做同样的翻译；`host/strokes.py` 负责几何与固件报告预算（单 move ≤1200 报告 / |dx,dy| ≤4096，长边自动拆分且整数端点守恒），`press` / `release` 在 `try/finally` 里配对。两者也都能作为 `intent` step 保存与 replay。
 
-### 全量回归（2026-11-29 G 组后）
+### P0 三步（2026-11-29，纯 host 侧 + 工程基座，未重新烧录）
+
+对照 `shenlan-ai/esp32-android-agent` 的差距分析，按性价比先做三步，**都不碰固件、不用重新烧录**：
+
+1. **工程基座**：`pyproject.toml`（`>=3.10`、锁上界、`dev` extra、pytest/ruff 配置、`androidagent` 入口）、`LICENSE` / `NOTICE`（MIT + Henry Yuan 署名）、`CHANGELOG.md`、首个 tag `v0.2.0`、`tests/test_probes.py`（14 项 pytest 适配）、`.github/workflows/ci.yml`（Ubuntu/Windows × Py 3.10/3.12），并补完 C 组 `scripts/setup-tools.py`（校验/下载 adb / scrcpy-server / ffmpeg）与 `scripts/doctor.py`（只读体检，opt-in 串口 / BLE 探针）。
+2. **observation 契约**：`screenshot` 返回 `observationId` + 帧时间/TTL/尺寸；12 个输入工具可带 `observation_id`，过期（60 s）/ 已消费 / 被新截图取代 / 分辨率变化 / 未知 id 一律在 HID 报告发出前拒绝；成功输入消费观察，失败不消费。默认宽松兼容旧调用，`ANDROID_AGENT_OBSERVATION_STRICT=1` 开严格模式；`intent_run` 内部回放跳过绑定。见 `docs/daemon-protocol.md`「Observation 契约」。
+3. **能力协商 + 急停**：新增本地工具 `device_status`（协议/版本/transport、link / video / observation 状态、标定与屏幕快照、`capabilities` 白名单与全部预算）与 `stop`（作废全部观察 + 固件 `reset` 释放按住的 HID 键/按钮，只发 RELEASE、不注入输入、链路保持）。`host/capabilities.py` 的允许按键/修饰键与固件 `command.cpp` 同源，由 `p0-status-probe.py` 静态比对。
+
+**真机验证（ble 加密 CLI）**：`ready transport=ble tools=28`、`device_status` `connected=true` / `toolCount=28`、`link_status` `connected=true`、`stop` 发 `reset` 收到板子回复（`released=true`、`error=null`、`linkConnected=true`）。手机 adb 当时不在线（无线拒绝、USB 未接），依赖手机的 `e6` / `g-stroke` smoke 本轮未重跑；`e9 --transport ble` 的 GATT 发现撞 WinRT 瞬时抖动超时（E9 已给中文建议，与本次纯 host 改动无关）；`doctor --serial COM7` 只读探针返回 `1 info => ok {"fw":"0.1.0","board":"esp32-wroom32e"}`。
+
+### 全量回归（2026-11-29 P0 三步后）
 
 | 检查 | 结果 |
 |---|---|
 | `py_compile host/*.py scripts/*.py` | PASS |
-| `p1-probe.py` / `p1b-probe.py` / `p1c-probe.py` / `p0-89-probe.py` | **61/61 · 73/73 · 56/56 · 81/81** |
+| `python -m pytest -q`（14 项 pytest 适配）/ `python -m ruff check .` | **14/14 · 全绿** |
+| `p1-probe.py` / `p1b-probe.py` / `p1c-probe.py` / `p0-89-probe.py` | **62/62 · 73/73 · 56/56 · 81/81** |
+| `p0-observation-probe.py` / `p0-status-probe.py` | **38/38 · 40/40** |
+| `setup-tools.py --check` / `doctor.py --offline --json` | 本地自检 PASS（三项外部二进制齐全） |
+| 真机 `ble`：`device_status` / `stop` | **PASS**：28 工具、`connected=true`、`reset` 收到板子回复 `released=true`、链路保持 |
 | `e-probe.py` / `g-probe.py` / `e9-hogp-check.py --offline` | **84/84 · 130/130 · 11/11** |
 | 上游 CLI 黄金向量 | **20/20** |
 | `p1-smoke.py --transport plain --with-actions` | 真机 PASS（`fw 0.1.0`、1080×2376 非 mock PNG、k 实测 2.02067） |
@@ -169,6 +196,8 @@ python scripts/doctor.py --offline --json      # CI 本地自检
 - **`unpair` 语义已拆分**：新增 `unpair-cli` 只清 CLI 配对、保留 Android HOGP bond；`scripts/p0-7-cli.py` 改用它，跑完回归 Android 自动重连、无需手动重新配对。原 `unpair` 仍为「清所有 bond + CLI 配对」，保持上游语义。
 - **E 组已完成（2026-11-28 真机验证）**：E6 工具端到端 56/56、E7 断连压力 32/32、E8 标定健康（漂移/过期/换机换分辨率告警，基线存 `%APPDATA%/androidagent/calibration-meta.json`，**不覆盖** `docs/calibration-*`）、E9 HOGP 接管自动检测（真机 GATT 完整、无误报）；离线守卫 `e-probe.py` 84/84。E7 的 `--screen-cycle` / `--dual-drop` 需人工配合熄屏/关蓝牙，脚本与判据已备好。
 - **G 组已完成（2026-11-29 真机验证）**：只改电脑侧 Python，**没有动固件、没有重新烧录**，`unpair` 语义 / bond / CLI 密钥 / 双 central 全程保持。`scroll` 双轴、`path` / `circle` 连续笔画、`intent` step 与 `history` 全通；离线 `g-probe.py` 130/130、真机 `g-stroke-smoke.py` 29/29。真机前后截图（临时目录，不入库）里开发者「指针位置」叠加层记录了 `dX: -400.2` 与蓝色鼠标轨迹线。
+
+- **P0 三步已完成（2026-11-29）**：工程基座（pyproject / LICENSE / NOTICE / CHANGELOG / tag `v0.2.0` / pytest 14 项 / ruff / CI / C 组 `setup-tools.py` + `doctor.py`）、observation 截图-动作绑定契约、`device_status` 能力协商 + `stop` 急停。工具数 **26 → 28（14 设备 + 14 本地）**，全部只改电脑侧 Python，**没有动固件、没有重新烧录**；离线 `pytest -q` 14/14、ruff 全绿，真机 ble 的 `device_status` / `stop` PASS。仍待做：E7 `--screen-cycle` / `--dual-drop` 人工配合段、P0-7 完整 verdict（WinRT 抖动）、手机在线时补跑 e6 / g-stroke 真机 smoke。
 
 ## 已知边界
 

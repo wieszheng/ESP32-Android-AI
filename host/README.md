@@ -8,7 +8,7 @@
 pip install -r requirements.txt
 python -m host                                      # MCP server over stdio，默认 transport=ble
 ANDROID_AGENT_TRANSPORT=mock python -m host         # 离线契约自检
-python scripts/p1-probe.py                           # 61/61 离线断言（含真实 stdio 往返 + 26 工具）
+python scripts/p1-probe.py                           # 62/62 离线断言（含真实 stdio 往返 + 28 工具）
 python scripts/p1b-probe.py                          # 73/73 第一批增强断言
 python scripts/p1c-probe.py                          # 56/56 第二批增强断言
 python scripts/p0-89-probe.py                        # 81/81 固件断连安全/边界/2.x 迁移断言
@@ -24,6 +24,12 @@ python scripts/e9-hogp-check.py --transport ble      # 真机只读 GATT/HOGP �
 python -m host.calibration_health                    # E8 真机标定健康（只读）
 python scripts/g-stroke-smoke.py --transport ble     # 真机：双轴 scroll + path/circle 笔画，29/29
 python scripts/g-stroke-smoke.py --transport mock    # 离线契约（不连真机），25/25
+python scripts/p0-observation-probe.py               # P0-2 observation 契约，38/38
+python scripts/p0-status-probe.py                    # P0-3 device_status / stop，40/40
+python -m pytest -q                                  # 14 项适配：一把跑完全部离线 probe
+python -m ruff check .                               # 全项目 lint（pyproject.toml 配置）
+python scripts/setup-tools.py --check                # 外部二进制只读校验
+python scripts/doctor.py --serial COM7               # C 组只读体检（串口探针 opt-in）
 ```
 
 `ANDROID_AGENT_TRANSPORT`：`ble`（默认，`...0010` 加密 CLI）/ `plain`（`...0000` 明文调试，无需 PAIR 窗口）/ `mock`（离线）。
@@ -56,13 +62,15 @@ python scripts/g-stroke-smoke.py --transport mock    # 离线契约（不连真�
 | `resilience.py` | daemon 侧自动重连 facade：`REPLAY=False`，被中断的命令返回 `command NOT replayed -- retry` | — |
 | `calibration_health.py` | E8：漂移分级（ok/warn/drift）、30 天复标、换机/换分辨率检测；只读 adb，基线写 `AGENT_HOME/calibration-meta.json`，不碰 `docs/calibration-*` | `docs/calibration.md` |
 | `hogp_guard.py` | E9：从 GATT 服务/特征 UUID 判定 Windows HOGP 接管，失败时给出「忘记设备 / 独立 dongle」中文建议；纯函数可离线断言 | `docs/p0-findings.md` |
-| `daemon.py` | MCP JSON-RPC 2.0 over stdio，**26 工具（14 设备 + 12 本地）**，stdout 只出 JSON-RPC | `docs/daemon-protocol.md`、`docs/agent-rules.md` |
+| `observations.py` | P0-2：截图→动作绑定的有界内存存储（60 s TTL、消费/作废/过期/分辨率变化），纯决策可注入 `now` | `docs/daemon-protocol.md` |
+| `capabilities.py` | P0-3：能力协商的纯数据（允许按键/修饰键与固件 `kKeyNames[]` / `pressCombo()` 同源，由 `p0-status-probe.py` 静态比对） | `firmware/src/command.cpp` |
+| `daemon.py` | MCP JSON-RPC 2.0 over stdio，**28 工具（14 设备 + 14 本地）**，stdout 只出 JSON-RPC；observation 校验/消费、能力协商与急停都在此编排 | `docs/daemon-protocol.md`、`docs/agent-rules.md` |
 | `__main__.py` | `python -m host` 入口 | — |
 
-### 26 个工具
+### 28 个工具
 
 - **设备（14）**：`screenshot`、`tap`、`longpress`、`swipe`、`type_text`、`paste_text`、`press_key`、`press_button`、`scroll`、`path`、`circle`、`device_info`、`calibrate`、`wake`。
-- **本地（12）**：`history_show`、`intent_list`、`intent_show`、`intent_save`、`intent_delete`、`intent_run`、`intent_export`、`intent_import`、`link_status`、`video_status`、`memory_recall`、`memory_add`。
+- **本地（14）**：`history_show`、`intent_list`、`intent_show`、`intent_save`、`intent_delete`、`intent_run`、`intent_export`、`intent_import`、`device_status`、`stop`、`link_status`、`video_status`、`memory_recall`、`memory_add`。
 
 E 组新增的返回字段（不改变工具数量）：
 
@@ -77,6 +85,13 @@ G 组新增 / 扩展（2026-11-29，+2 设备工具 → 26）：
 - `path`（2–20 个像素点）与 `circle`（圆心 + 像素半径 + 8–48 段）：`host/strokes.py` 把折线离散成 `press` + N 条 `move dx dy step` + `release`，返回 `segments` / `reports` / `samplePoints`。**每条多边形边必须是一条独立 move**（固件把单条 move 走成直线，合并会让圆退化成弦）；长边按 `MOVE_MAX_REPORTS=1200` / `MOVE_MAX_UNITS=4096` 自动拆分，整数端点保证位移守恒。
 - 安全：`press` / `release` 在 `try/finally` 配对，某条 `move` 失败也不会让手机一直按住左键；链路断开时固件 P0-8 会兜底释放。单条笔画上限 64 条 move / 6000 报告。
 - `intent` step 新增 `path` / `circle`（0–1000 屏幕单位），`scroll` step 新增 `pan`；`replay_args()` 把半径按宽度换算到两个轴，保证圆不被拉成椭圆。`history` 只记录 `strokePoints` 数量而不是整条点列。
+
+P0 组新增 / 扩展（2026-11-29，+2 本地工具 → 28，纯 host 侧、未重新烧录）：
+
+- **observation 契约**：`screenshot` 多返回 `observationId` / `frameTime` / `observationTtlSeconds` / `observationStrict`；12 个输入工具接受可选 `observation_id`，在**任何 HID 报告发出之前**拒绝 unknown / expired（60 s）/ consumed / superseded / resolution-changed。成功的输入消费观察，失败不消费（可用同 id 重试）。默认宽松以兼容旧调用，严格模式由 `ANDROID_AGENT_OBSERVATION_STRICT=1` 打开；`intent_run` 内部回放跳过绑定。实现见 `observations.py`。
+- **`device_status`**：本地只读工具，聚合协议/版本/transport、link / video / observation 状态、screen / calibration 快照与 `capabilities`（动作白名单、允许按键与修饰键、按钮、双轴 scroll、笔画预算、文本/剪贴板策略、intent 单位与步数上限、急停工具名）。**不发板子命令、不碰 adb**，离线探针用 spy 断言命令数为 0。
+- **`stop`**：作废全部观察 + 发固件 `reset`（`ble_hid_release_all()` + `holdUntil=0`）释放按住的 HID 键/按钮并取消 `press_for` 定时按住；只发 RELEASE 状态、不注入任何输入事件，**链路保持**（P0-8 兜底真实断连）。`Actions.emergency_release()` 是唯一发出命令的入口。
+- 校验：离线 `p0-observation-probe.py` **38/38**、`p0-status-probe.py` **40/40**；真机 `ble` 通道 `device_status` / `stop` PASS（`reset` 收到板子回复、`released=true`、链路保持）。
 
 ## 设计约束
 
@@ -93,16 +108,19 @@ G 组新增 / 扩展（2026-11-29，+2 设备工具 → 26）：
 - **正式口径 ≠ quick 自检**：`k=2.03973` 是 STEP=2 正式标定（R²=0.999986）；`calibrate.py --quick` 的 k≈2.15 是不同 SPEED 的链路自检值，E8 只给 warn 不判失败，正式复标用 `scripts/calibrate-focus.py`。
 - **WINRT ACL 冷却**：刚断开的 BLE 链路在 Windows 上需数秒释放；E6/E7/G smoke 启动 daemon 失败会自动冷却 8 s 重试，被 `NOT replayed -- retry` 打断的命令轮询 `link_status` 恢复后重试，而不是固定 sleep。
 - **笔画必须逐边下达**：固件 `movePaced()` 把一条 move 匀速走成直线，因此 `circle` 的每条边都是独立命令；`STROKE_MAX_COMMANDS=64` 必须 ≥ `CIRCLE_MAX_SEGMENTS+1`，否则默认 36 段圆会被预算误杀。超屏坐标夹到物理边界，长边拆分而不 clamp（clamp 会静默压扁图形）。
+- **观察绑定先于动作**：带 `observation_id` 的输入动作必须先通过 `ObservationStore.validate()`；默认宽松（不传 id 与旧版一致），严格模式由环境变量开启。`screenshot` 会作废旧观察，成功输入会消费它，所以「一图一动作」不是建议而是契约。
+- **急停只释放、不注入**：`stop` 唯一发出的固件命令是 `reset`（释放所有 HID 状态 + 清 `holdUntil`）。不要给急停加 `home` / `click` / `key`，也不要让它断开 BLE 链路；链路断开时的释放由 P0-8 负责。
 
 ## 验证状态
 
-- `p1-probe.py` **61/61**、`p1b-probe.py` **73/73**、`p1c-probe.py` **56/56**、`p0-89-probe.py` **81/81** —— MCP 信封、26 工具、双轴 scroll / path / circle 契约、指针数学对齐 P0 标定、`build_request` 契约形状、真实 `python -m host` stdio 子进程往返、intent 原子写、自动重连策略、SET_CLIPBOARD 线格式、FrameSource 回退、固件断连/边界守卫，以及 espressif32 8.0.0 / NimBLE 2.6.0 迁移守卫。
+- `p1-probe.py` **62/62**、`p1b-probe.py` **73/73**、`p1c-probe.py` **56/56**、`p0-89-probe.py` **81/81** —— MCP 信封、28 工具、双轴 scroll / path / circle 契约、指针数学对齐 P0 标定、`build_request` 契约形状、真实 `python -m host` stdio 子进程往返、intent 原子写、自动重连策略、SET_CLIPBOARD 线格式、FrameSource 回退、固件断连/边界守卫，以及 espressif32 8.0.0 / NimBLE 2.6.0 迁移守卫。
 - `p1-smoke.py --transport plain --with-actions` **真机 PASS** —— `device_info` 读到 `fw 0.1.0` / `diag sent=961`，`screenshot` 为 1080×2376 非 mock PNG，`calibrate` 实测 k=2.02067（Δ=0.019），`wake` / `press_button HOME` 正确映射到固件命令。
 - `p1-reconnect-smoke.py` **10/10** —— 杀掉 worker 后 daemon 自动拉起全新子进程，worker PID 两次变化、`reconnects>=1`，daemon 本身不重启。
 - `scrcpy-smoke.py` **22/22** —— 1080×2376 帧持续解码，`FrameSource.capture()` 命中 `scrcpy` 且 <150 ms，live 0.0 ms vs `screencap` 539.4 ms，`SET_CLIPBOARD` 写入中文后设备日志出现 `Device clipboard set`。
 - smoke 时手机处于 `Dozing`，`screenshot` 正确返回 `screenOff=true`；随后 `wake` 使 `mLastWakeTime` 更新，屏幕点亮后按超时自动熄灭，闭环成立。
 - **E 组（2026-11-28 真机）**：`e6-tools-smoke.py` **56/56**（中文短/长文本、多行、emoji、NUL/超长拒绝、`intent_*` 全流程、`video_status`、`history_show`、scrcpy 日志 `Device clipboard set`）；`e7-link-stress.py --rounds 3` **32/32**（3 轮 kill worker 自动恢复、新 PID、`reconnects=3`、bond 与 HID 保持、一次观测到 `peers=2`）；`e9-hogp-check.py --transport ble` 真机 20 个服务/特征完整、`takeover=false`；`python -m host.calibration_health` 探测 PHY110 / 1080×2376 并写入基线。离线 `e-probe.py` **84/84**、`e9-hogp-check.py --offline` **11/11**。
 - **G 组（2026-11-29 真机）**：`g-probe.py` 离线 **130/130**（固件/宿主预算同源、HID 描述符 AC Pan、命令序列录制、失败注入后仍 release、几何守恒、越界拒绝、intent 归一化）；`g-stroke-smoke.py --transport ble` 真机 **29/29**（双轴 scroll 含 pan 边界/clamp/默认 0、path 2 段、circle 36/8 段、非法参数拒绝、intent dry-run、history、HID 与 bond 保持），前后截图的「指针位置」叠加层可见 `dX: -400.2` 与蓝色轨迹；`--transport mock` 离线 **25/25**。全程未改固件、未重新烧录。
+- **P0 三步（2026-11-29）**：工程基座 `pyproject.toml` / LICENSE / NOTICE / CHANGELOG / tag `v0.2.0` / pytest 适配 / ruff / CI / C 组 `setup-tools.py` + `doctor.py`（`pytest -q` 14/14、`ruff check .` 全绿、`doctor --offline` PASS）；observation 契约 `p0-observation-probe.py` **38/38**；能力协商与急停 `p0-status-probe.py` **40/40**。**真机 ble 验证**：daemon `ready transport=ble tools=28`、`device_status` `connected=true` / `toolCount=28`、`stop` 发 `reset` 后 `released=true` / `error=null` / `linkConnected=true`。手机 adb 当时不在线（无线拒绝、USB 未接），故 e6 / g-stroke 等依赖手机的 smoke 本轮未重跑；`e9 --transport ble` 的 GATT 发现撞 WinRT 瞬时抖动超时（已按 E9 给出中文建议），与纯 host 侧改动无关。串口 `doctor --serial COM7` 只读探针返回 `1 info => ok {"fw":"0.1.0","board":"esp32-wroom32e"}`。
 - 全量 P0 回归见 `docs/regression-2026-11-28.md`。
 
 ## 后续
