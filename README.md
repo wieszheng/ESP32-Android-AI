@@ -26,9 +26,16 @@ firmware/              PlatformIO 工程（ESP32-WROOM-32E / Arduino / NimBLE）
   src/                 HOGP + 双 GATT service + 命令 DSL + 上游 portable 代码
   README.md            固件专属：接线烧录、命令速查、已知边界
   .pio/                工具链缓存（gitignore，约 2.9G，可重建）
-host/                  单一 Python 电脑侧运行时
+host/                  单一 Python 电脑侧运行时（P1 已实现）
   cli_client.py        esp32agent 加密 CLI 协议客户端（P0-7 已字节级验证）
-  README.md            P1 模块清单（待实现）
+  config.py            实测常量：k=2.03973 / Span{530,1166} / SPEED=2
+  session.py           ble（加密 CLI）/ plain（明文）/ mock 三种会话
+  frame_source.py      adb 只读取帧 + hoveringPointers 光标 + 黑屏检测
+  pointer.py           Home-to-Target 相对鼠标换算与 aim 二次修正
+  actions.py           11 个设备工具 → 固件命令 DSL
+  daemon.py            MCP JSON-RPC 2.0 over stdio，16 工具
+  __main__.py          python -m host 入口
+  README.md            模块说明、运行方式、验证状态
 scripts/               P0 真机取证脚本（adb / 串口 / bleak，全部可复现）
 docs/                  协议、P0 实测报告、清单、标定数据、上游协议原文、Agent 规则
 tools/                 截图证据 p0-captures/ 与下载的 adb（platform-tools/ 为 gitignore）
@@ -42,6 +49,9 @@ python -m host.cli_client --vectors docs/upstream-cli-vectors.json   # 20/20 上
 python scripts/p0-7-cli.py                                   # 真机 PAIR→HELLO→DATA→断连重连，12/12 PASS
 python scripts/p0-6-wake.py                                  # 熄屏 wake 复测
 python scripts/calibrate.py --quick --out /tmp/calibration-check.csv   # 链路自检（不覆盖正式标定）
+python scripts/p1-probe.py                               # P1 离线契约自检，52/52
+python scripts/p1-smoke.py --transport plain --with-actions  # P1 真机无副作用 smoke
+python -m host                                           # 启动 MCP server（默认 ble 加密通道）
 
 cd firmware
 pio run                                                      # RAM 12.3% / Flash 50.2%
@@ -70,9 +80,23 @@ pio run -t upload                                            # COM7
 
 历史代码可从 git 恢复：`git show 16ec0b7:esp32-android-agent/src/tools.ts`、`git ls-tree -r f5a343f esp32-android-agent/daemon/`。
 
-## P1 待办（本轮只做目录整理，未写实现）
+## P1 已实现（纯 Python host 运行时）
 
-`host/` 内按单一 Python 运行时补齐：`daemon`（MCP server over stdio）、`frame_source`（scrcpy/ADB 取帧）、`actions`（BLE HID 动作 + Home-to-Target 相对鼠标）、`pointer`（复用标定 k 与 Span）、`session`（复用 `cli_client`，断连重连只 HELLO）。清单见 `host/README.md`。
+`python -m host` 启动 MCP server over stdio，暴露 16 个工具（11 设备 + 5 本地），
+契约见 `docs/daemon-protocol.md`、Agent 策略见 `docs/agent-rules.md`。
+
+- **链路**：`ble`（默认，`...0010` 加密 CLI，首次 PAIR 后 K 落盘、重连只 HELLO）/
+  `plain`（`...0000` 明文调试，无需 PAIR 窗口）/ `mock`（离线）。
+- **眼睛**：`adb exec-out screencap -p` 只读取帧，`dumpsys input` 读实时光标；
+  adb 绝不注入输入。黑屏/AOD 时 `screenshot` 返回 `screenOff=true`，Agent 先 `wake`。
+- **手**：Home-to-Target 相对鼠标，`d=2.03973N−0.877`、`Span{530,1166}`、
+  `SPEED=2`；按键策略严格按 `docs/p0-6-key-matrix.csv`（RECENTS 是 Alt+Tab）。
+- **验证**：`scripts/p1-probe.py` 离线 **52/52 PASS**（含真实 stdio 子进程往返）；
+  `scripts/p1-smoke.py --transport plain --with-actions` **真机 PASS**（读到
+  `fw 0.1.0` / `diag sent=961`、1080×2376 非 mock PNG、k 实测 2.02067）。
+
+模块细节与运行方式见 `host/README.md`。尚未实现：scrcpy 低延迟取帧、中文输入、
+断连自动重连（目前 `link broken` 需重启 daemon）、`intent_*` 写入端。
 
 ## 已知边界
 

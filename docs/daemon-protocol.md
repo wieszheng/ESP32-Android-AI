@@ -1,4 +1,9 @@
-# TypeScript MCP server ↔ Go daemon 协议
+# MCP server ↔ daemon 协议
+
+> **状态（2026-11-28）**：P1 已改为单一 Python 运行时（`host/daemon.py` over stdio），
+> 不再有独立的 TCP/Go daemon 进程。本文的 **Request / Response 形状与 MCP 层约定
+> 继续有效**（`host/daemon.py` 的 `build_request()` 保留同一契约，`scripts/p1-probe.py`
+> 对此做断言）；文中提到的 `tcp` / `unix` 传输与 Go `server.go` 改造属历史背景。
 
 ## 传输
 

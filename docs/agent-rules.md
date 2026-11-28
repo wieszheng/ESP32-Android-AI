@@ -46,7 +46,7 @@ If a tap returns `changed: false` or a `landed` coordinate that differs from the
 
 ## Errors to act on
 
-- `daemon unreachable` — start `androidagent daemon`, or set `ANDROID_AGENT_TRANSPORT=mock` for an offline contract check.
+- `daemon unreachable` — start `python -m host` (the MCP server), or set `ANDROID_AGENT_TRANSPORT=mock` for an offline contract check.
 - `hid not paired` — replug the board's power and pair in Android Bluetooth settings within 3 minutes.
 - `video not live` — check `adb devices`, USB debugging, and that scrcpy can start.
 - `pointer drift` — call `calibrate`, then re-aim.
@@ -54,6 +54,6 @@ If a tap returns `changed: false` or a `landed` coordinate that differs from the
 ## Limits
 
 - **FLAG_SECURE screens are black** (banking, payment, DRM video). This is an Android GPU-level restriction; no non-root workaround. Do not keep retrying — tell the user.
-- No adb injection is used for actions, by design. No app install/launch, no clipboard bridge, no volume or power button yet; use `wake` to light a sleeping screen.
+- No adb injection is used for actions, by design. No app install/launch, no clipboard bridge, no power button. VOLUP/VOLDN exist via `press_button` but **are not wake keys** (measured on ColorOS 16); use `wake` to light a sleeping screen.
 - Screenshots come over ADB: USB debugging (or Wi-Fi ADB) must be on. Latency is ~35-70 ms with scrcpy, higher with the P1 `screencap` fallback.
 - Coordinates are approximate until calibration has learned this phone's mouse acceleration curve. Prefer `aim: true` on small targets.
