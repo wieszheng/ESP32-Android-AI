@@ -281,3 +281,116 @@ bond 与 CLI 密钥保留。
   绝对长度 >260 字符**的路径（`espressif__esp_matter/connectedhomeip/...`
   头文件），改回 0 会让 PlatformIO 8.0.0 无法访问这些文件。此项以「已评估、
   按证据保留」结案；`docs/PORTING.md` §10 已同步该结论。
+
+---
+
+## E 组：功能 / 真机覆盖（2026-11-28 完成）
+
+用户要求继续做清单里的 E 组（6~9）。**全部只改电脑侧 Python，未动固件、
+未重新烧录**，因此 bond / CLI 密钥 / 双 central 全部保持。
+
+### E6：`intent_*` / `paste_text` 中文 / `video_status` 真机端到端
+
+- `host/validate.py` 新增 `clipboard_text()`：剪贴板走 scrcpy 的二进制
+  `SET_CLIPBOARD`（4 字节长度前缀），**不经过固件 256 字节命令行解析器**，
+  因此 LF/TAB/CR 合法，支持中文长文本、多行、emoji；仍拒绝 NUL/ESC/DEL/C1
+  与超长。`type_text` 继续用严格的 `text_safety()`（拒绝所有控制字符、
+  ASCII-only）。`paste_text` 返回值新增 `lines`。
+- `scripts/p1c-probe.py` 把 `paste_text rejects newline` 改为
+  `paste_text preserves multiline clipboard text`（56/56 不变）。
+- `host/config.py` 新增 `SCRCPY_LOG_FILE`（`ANDROID_AGENT_SCRCPY_LOG`），
+  `daemon.py` 传给 `ScrcpySession(log_path=...)`，让 smoke 能读设备端日志。
+- 新增 `scripts/e6-tools-smoke.py`：通过 MCP stdio 驱动真机 daemon
+  （默认 `ble`），覆盖中文短文本 / 1000 字长文本 / 多行 / emoji 的
+  `chars`·`bytes`·`lines`·`pasteKey`·`sequence`、NUL 与超长拒绝、
+  `type_text` ASCII-only 边界、`video_status`（frames / 分辨率 / 新鲜度 /
+  `resolutionMismatch`）、`device_info` 的 `calibration`、
+  `intent_save/show/list/export/import/run(dry_run + 真跑)/delete` 全流程、
+  `history_show`，以及 scrcpy server 日志 `Device clipboard set`。
+  粘贴前先经 BLE HID `press_button HOME` 回主屏，避免 Ctrl+V 落入随机输入框；
+  测试 intent 用唯一名并在 `finally` 删除，**不污染真实 `intents.json`**。
+- **禁用粘贴的 App**：主屏 / 密码框不响应 Ctrl+V，但剪贴板 DATA 已写入
+  （由 scrcpy 日志证明），属预期；`--interactive` 提供人工可见粘贴判据。
+
+**真机 `e6-tools-smoke.py --transport ble`：56/56 PASS**（含 1000 字中文、
+3 行多行文本、emoji、`intent_run` 真跑 3 个无害步骤、日志 `Device clipboard set`）。
+
+### E7：断连压力测试与双 central 恢复
+
+新增 `scripts/e7-link-stress.py`：
+
+- **反复重连 N 轮**（默认 3）：硬杀 worker → 轮询**本地** `link_status`
+  直到 `connected=true` 且 `reconnects>=i`（不再用固定 sleep），再验证
+  `device_info` 恢复、worker PID 变化、Android HID 仍在、HOGP bond 仍在。
+- **bond 长期保持**：每轮用只读 `dumpsys input` / `dumpsys bluetooth_manager`
+  确认 Mouse+Keyboard 与 `Bonded devices: ESP32 Agent 948C` 从未丢失。
+- **休眠/亮屏**（`--screen-cycle`，人工按电源键熄屏）：脚本只读
+  `dumpsys power` 观察 `mWakefulness`，再用 BLE HID `wake` 唤醒并断言
+  screenshot 恢复亮屏。**绝不发 `adb shell input keyevent 26`**。
+- **CLI 与 HOGP 同时断开**（`--dual-drop`）：脚本 kill CLI worker，提示用户
+  关/开手机蓝牙，轮询 HID + `link_status` + `peers>=2` 恢复。
+- 冷启动若撞 WinRT ACL 未释放（连续启停后 `GetGattServicesAsync` 超时），
+  自动冷却 8 s 重启 daemon，最多 3 次；MCP 回复按 `id` 匹配，杜绝迟到回复
+  被后续调用误消费。
+
+**真机 `e7-link-stress.py --rounds 3`：32/32 PASS** —— 3 轮 worker PID
+`11148 → 34380 → 33060 → 34900` 全部不同、`reconnects=3`、bond 与 HID 每轮
+保持、第 2 轮观测到 `peers=2`。`--screen-cycle` / `--dual-drop` 需人工配合，
+本轮未实跑（脚本与只读判据已就绪）。
+
+### E8：标定漂移告警 + 换机/换分辨率自动提示
+
+- 新增 `host/calibration_health.py`：纯函数 `assess()` 判定
+  `ok / warn / drift`（Δk 阈值 0.05 / 0.15）、30 天定期复标、机型与
+  `wm size`（优先 Override）变化检测；只读 adb，基线写
+  `AGENT_HOME/calibration-meta.json`，**不覆盖 `docs/calibration-*`**。
+  明确区分正式 `k=2.03973`（STEP=2）与 `--quick` k≈2.15（不同 SPEED，
+  只 warn）。CLI：`python -m host.calibration_health [--record] [--no-adb]`。
+- `Actions.device_info()` 返回 `calibration`、`Actions.calibrate()` 返回
+  `health`；`daemon.start()` 把 hints 写到 stderr。
+- `host/scrcpy.py` 记录 `sourceResolution` / `resolutionMismatch` /
+  `calibrationHint`，分辨率不符时不再静默缩放而不提示；
+  `FrameSource` 仍回退 screencap 保持坐标正确。
+- `scripts/e-probe.py` 用注入 `now` / `probe` / meta 覆盖全部分支（84/84）。
+
+**真机 `python -m host.calibration_health`**：探测 PHY110 / Override
+1080×2376，写入基线，`ageDays=0.7`、`recalibrate=false`。
+
+### E9：Windows HOGP 接管自动检测
+
+- 新增 `host/hogp_guard.py`：`diagnose(uuids, transport)` 从发现的 GATT
+  服务/特征 UUID 判定「有标准 HID 缓存服务、缺 `...0010` / `0011/0012/0013`」
+  → `takeover=true`，给出中文四步建议（蓝牙设置「忘记此设备」→ 等重新广播
+  → 独立 USB BLE dongle → 说明 UNCACHED 只是治标）。空发现结果**不误判**。
+- `host/session.py`：`BleSession` / `PlainSession` 连接后 `inspect_client()`，
+  明确接管则中止并抛带建议的 `CommandError`；连接超时 / 扫描失败的错误也
+  经 `decorate_connect_error()` / `decorate_scan_error()` 附带提示。
+  `cli_client.ble_connect_kwargs()` 的 `UNCACHED` 绕过保持不变。
+- 新增 `scripts/e9-hogp-check.py`：`--offline` 纯函数自检（11/11），真机模式
+  只读扫描 + 连接 + 列服务/特征 + 诊断，不配对、不写特征、不注入输入。
+
+**真机 `e9-hogp-check.py --transport ble`**：地址 `8C:94:DF:46:00:1A`，
+发现 **20 个服务/特征**（`...0000` 与 `...0010` 及 0011/0012/0013 齐全），
+`takeover=false`、`incomplete=false`、rc=0。
+
+### 本轮踩坑（均已修进脚本 / 代码）
+
+1. **冷启动 >45 s**：连续启停后 WinRT GATT 发现变慢，首条 `initialize` 会
+   超时；迟到回复又被后续 `intent_list` 误消费 → 表现为「1/2 PASS」。修法：
+   等 stderr `ready transport=` 再发请求 + 按 JSON-RPC `id` 匹配回复 +
+   冷却 8 s 自动重启。
+2. **WinRT ACL 释放竞态**：上一次 E6 刚断开就立刻重跑，worker
+   `GetGattServicesAsync` 超时（`TimeoutError`，E9 已把提示带进错误信息）。
+   这与 A 组的 `LINK_RELEASE_S=5.0` 是同一现象，但发生在**首次启动**
+   （`initial=True` 不走 backoff），所以由 smoke 的冷启动重试兜住。
+3. **固定 sleep 不可靠**：E7 第一轮 30 s 后重连仍未完成 → 改为轮询本地
+   `link_status`（它不发板子命令，重连期间安全）。
+4. **`intent_save` 返回层级**：MCP 返回 `{"saved":true,"intent":{...}}`，
+   smoke 最初在顶层取 `steps` / `prompt`，两条断言误报；已改取 `intent`。
+
+### 回归状态（E 组后）
+
+`py_compile` PASS；离线 `p1 54/54` · `p1b 73/73` · `p1c 56/56` ·
+`p0-89 81/81` · **`e-probe 84/84`** · `e9 --offline 11/11` · 向量 20/20；
+真机 **`e6 56/56`** · **`e7 32/32`** · **e9 GATT 完整** · **E8 基线健康**。
+C（setup-tools / doctor）与 F（CHANGELOG / tag / 拆小步）仍待后续。

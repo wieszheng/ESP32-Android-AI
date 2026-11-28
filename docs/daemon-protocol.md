@@ -12,6 +12,15 @@
 > 由 `host/resilience.py` 自动重连，被中断的设备命令**不自动 replay**。
 > `screenshot` 的 `data` 现在多两个字段：`source`（`scrcpy` / `screencap` / `mock`）
 > 与 `mock`。
+>
+> **E 组更新（2026-11-28）**：工具数量仍为 **24**。`paste_text` 现在允许
+> LF/TAB/CR 的多行剪贴板文本并多返回 `lines`（`type_text` 仍拒绝所有控制字符、
+> 仅 ASCII）；`device_info` 多返回 `calibration`（E8 健康评估），`calibrate` 多返回
+> `health`；`video_status` 多返回 `sourceResolution` / `resolutionMismatch` /
+> `calibrationHint`。连接阶段由 `host/hogp_guard.py` 检测 Windows HOGP 接管，
+> 失败信息附带中文处置建议。新增的离线守卫是 `scripts/e-probe.py`（84/84），
+> 真机 smoke 是 `e6-tools-smoke.py`（56/56）、`e7-link-stress.py`（32/32）、
+> `e9-hogp-check.py`。
 
 ## 传输
 

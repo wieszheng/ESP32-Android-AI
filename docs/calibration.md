@@ -178,3 +178,29 @@ python scripts/calibrate-focus.py --port COM7 --adb /path/to/adb.exe
 
 产出的 CSV / JSON / 叠加层截图分别在 `docs/calibration-*.csv|json` 与
 `tools/p0-captures/calibration-visual.png`。
+
+## 7. E8：漂移告警、定期复标与换机/换分辨率提示（2026-11-28）
+
+`host/calibration_health.py` 把上面「跨 ROM 复跑」的提醒做成**自动检测**，
+且不碰 `docs/calibration-*.csv/json`（正式证据保持只读）：
+
+- **口径区分**：正式 `k=2.03973`（STEP=2，R²=0.999986）是唯一判定基准；
+  `calibrate.py --quick` 的 k≈2.15 是不同 SPEED 的链路自检值，`assess()` 只给
+  `warn` 并说明「口径不同，轻微偏差属预期」，不判失败。
+- **三级漂移**：`|Δk| < 0.05` → `ok`；`0.05 ~ 0.15` → `warn`；`≥ 0.15` →
+  `drift` + 要求复标。阈值可用   `ANDROID_AGENT_CALIBRATION_{WARN_DELTA,DRIFT_DELTA}` 调整。
+- **定期复标**：以 `calibration-focus.csv` 的 mtime 为标定日期，超过
+  `ANDROID_AGENT_CALIBRATION_MAX_AGE_DAYS`（默认 30 天）提示复标。
+- **换机 / 换分辨率**：只读 `adb shell wm size`（优先 `Override size`）与
+  `getprop ro.product.model`，和 `AGENT_HOME/calibration-meta.json` 里的基线比较；
+  机型或分辨率变化会明确提示「HID 坐标会整体偏斜，必须重新标定并同步
+  `host/config.py` 的 `SCREEN_W/H`」。`FrameSource` 侧 `video_status` 也会报告
+  `sourceResolution` / `resolutionMismatch`，不再静默缩放。
+- **入口**：`python -m host.calibration_health`（只读评估，首次自动写基线）、
+  `--record` 强制重记基线、`--no-adb` 离线；daemon 启动时把 hints 写到 stderr；
+  `device_info.calibration` 与 `calibrate.health` 会带上同一份评估。
+- **离线覆盖**：`scripts/e-probe.py` 用注入的 `now` / `probe` / meta 断言
+  ok/warn/drift/换机/换分辨率/过期全部分支（84/84）。
+
+真机（2026-11-28，PHY110 / Override 1080×2376）：基线写入
+`calibration-meta.json`，`ageDays=0.7`、`recalibrate=false`。

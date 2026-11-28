@@ -40,10 +40,12 @@ host/                  单一 Python 电脑侧运行时（P1 + P1-enhanced）
   intents.py           intent_* 写入端、原子落盘、0-1000 屏幕单位 replay
   link_worker.py       全新 Python 子进程里的真实 BLE 链路（绕开 WinRT abort）
   resilience.py        daemon 侧自动重连；被中断的设备命令不自动 replay
+  calibration_health.py E8 标定漂移/过期/换机换分辨率告警（只读，基线存 AGENT_HOME）
+  hogp_guard.py        E9 Windows HOGP 接管自动检测与中文处置建议
   daemon.py            MCP JSON-RPC 2.0 over stdio，24 工具（12 设备 + 12 本地）
   __main__.py          python -m host 入口
   README.md            模块说明、运行方式、验证状态
-scripts/               P0 真机取证 + P1 离线/真机回归脚本（全部可复现）
+scripts/               P0 真机取证 + P1 离线/真机回归 + E 组 smoke/压力/诊断脚本（全部可复现）
 docs/                  协议、P0 实测报告、清单、标定数据、上游协议原文、Agent 规则
 tools/                 截图证据 p0-captures/、adb、scrcpy-server、ffmpeg（多为 gitignore）
 ```
@@ -57,6 +59,8 @@ python scripts/p1-probe.py                               # P1 离线契约自检
 python scripts/p1b-probe.py                              # 第一批增强离线自检，73/73
 python scripts/p1c-probe.py                              # 第二批增强离线自检，56/56
 python scripts/p0-89-probe.py                            # 固件断连安全/边界/2.x 迁移离线自检，81/81
+python scripts/e-probe.py                                # E 组离线守卫（E6/E7/E8/E9），84/84
+python scripts/e9-hogp-check.py --offline                # E9 HOGP 诊断纯函数自检，11/11
 python -m host                                           # 启动 MCP server（默认 ble 加密通道）
 
 # 需要真机（手机 + 板子 + adb）
@@ -66,13 +70,17 @@ python scripts/p1-reconnect-smoke.py                     # 杀 worker 后 daemon
 python scripts/scrcpy-smoke.py                           # 低延迟取帧 + 中文剪贴板，22/22
 python scripts/p0-6-wake.py                              # 熄屏 wake 复测
 python scripts/calibrate.py --quick --out /tmp/calibration-check.csv   # 链路自检（不覆盖正式标定）
+python -m host.calibration_health                        # E8 真机标定健康（只读；--record 写基线）
+python scripts/e6-tools-smoke.py                         # E6 真机工具端到端（intent/中文长文本/多行/video），56/56
+python scripts/e7-link-stress.py --rounds 3              # E7 真机断连压力（3 轮重连 + bond 保持），32/32
+python scripts/e9-hogp-check.py --transport ble          # E9 真机只读 GATT 诊断
 
 cd firmware
 python -m platformio run                                  # espressif32 8.0.0 / NimBLE 2.6.0，RAM 12.4% / Flash 50.4%
 python -m platformio run -t upload                        # COM7
 ```
 
-> Windows 两个坑：① CP210x 打开串口**之前**必须设 `s.dtr=False; s.rts=False`，否则板子复位、BLE 断链；② Windows 把 HOGP 设备接管为系统蓝牙鼠标后会只返回缓存的标准服务，先在蓝牙设置里「忘记」该设备，板子重新广播，`bleak` 才能看到 `0011/0012/0013`。详见 `docs/p0-findings.md`。
+> Windows 两个坑：① CP210x 打开串口**之前**必须设 `s.dtr=False; s.rts=False`，否则板子复位、BLE 断链；② Windows 把 HOGP 设备接管为系统蓝牙鼠标后会只返回缓存的标准服务，先在蓝牙设置里「忘记」该设备，板子重新广播，`bleak` 才能看到 `0011/0012/0013`（**E9 已能自动检测并给出中文处置建议**：`python scripts/e9-hogp-check.py --transport ble`）。详见 `docs/p0-findings.md`。
 >
 > **测试顺序坑（归因已修正）**：`p0-7-cli.py` 里的 `board.reset()` 只是 RTS 硬复位、物理断链；真正让 Android **不会自动重连**的是紧随其后的 `board.cmd("unpair")` → 固件 `ble_unpair()` = `cli_session_forget_all()` + `NimBLEDevice::deleteAllBonds()`（底层 `ble_store_clear()`），**把 Android 的 HOGP bond 一并清掉**。手机侧配对记录还在但板子不认，所以必须**手动连回**。判据：`adb shell dumpsys input | grep "ESP32 Agent"` 应看到 Mouse + Keyboard。跑 `keys` / `wake` / `calibrate` 前先确认它已恢复。完整回归记录见 `docs/regression-2026-11-28.md`。
 
@@ -107,17 +115,23 @@ python -m platformio run -t upload                        # COM7
 - **断连自动重连**：真实 BLE 链路放进全新 Python 子进程（WinRT 同进程重连会 `ERROR_OPERATION_ABORTED`），daemon 检测到断连自动拉起新 worker；`link_status` 报告重连次数。被中断的设备命令**不自动 replay**（无法判断板子是否已执行，避免双点击），返回 `command NOT replayed -- retry`。
 - **`intent_*` 写入端**：`intent_save` / `intent_delete` / `intent_run` / `intent_export` / `intent_import`，原子写 `intents.json`，步骤用 0-1000 屏幕单位、保存时即校验。
 - **P0-9 边界**：`host/validate.py` 统一拒绝 NaN/Inf、控制字符、命令注入、超长文本、非法 intent step，并在发往固件前做最终长度/控制字符检查。
+- **E 组真机覆盖（2026-11-28）**：`paste_text` 支持中文长文本与**多行**（剪贴板是二进制长度前缀消息，LF/TAB/CR 合法；`type_text` 仍严格拒绝所有控制字符）；`intent_*` / `video_status` 有真机端到端 smoke；断连压力 3 轮 + bond 长期保持；标定漂移/过期/换机换分辨率自动告警；Windows HOGP 接管自动检测并给出「忘记设备 / 独立 dongle」建议。
 
-### 全量回归（2026-11-28）
+### 全量回归（2026-11-28 E 组后）
 
 | 检查 | 结果 |
 |---|---|
 | `py_compile host/*.py scripts/*.py` | PASS |
 | `p1-probe.py` / `p1b-probe.py` / `p1c-probe.py` / `p0-89-probe.py` | **54/54 · 73/73 · 56/56 · 81/81** |
+| `e-probe.py` / `e9-hogp-check.py --offline` | **84/84 · 11/11** |
 | 上游 CLI 黄金向量 | **20/20** |
 | `p1-smoke.py --transport plain --with-actions` | 真机 PASS（`fw 0.1.0`、1080×2376 非 mock PNG、k 实测 2.02067） |
 | `p1-reconnect-smoke.py` | **10/10**，worker PID 两次变化、`reconnects>=1`，daemon 不重启 |
 | `scrcpy-smoke.py` | **22/22**，live 0.0 ms / screencap 539.4 ms、中文剪贴板 `Device clipboard set` |
+| `e6-tools-smoke.py` | 真机 **56/56**：中文短/长文本、多行、emoji、`intent_*` 全流程、`video_status`、`history_show` |
+| `e7-link-stress.py --rounds 3` | 真机 **32/32**：3 轮 kill worker 全部自动恢复、bond 与 HID 保持、观测到 `peers=2` |
+| `e9-hogp-check.py --transport ble` | 真机 GATT 完整（20 个服务/特征），`takeover=false` |
+| `python -m host.calibration_health` | 真机 PHY110 / 1080×2376，基线落 `calibration-meta.json`，`recalibrate=false` |
 | `firmware/ python -m platformio run` | **SUCCESS**（espressif32 8.0.0 / core 3.3.12 / NimBLE 2.6.0 / GCC 14.2 / esptool 5.4.0），RAM 12.4% / Flash 50.4%（660,084 B），`-Wall` 零警告 |
 
 模块细节与运行方式见 `host/README.md`。
@@ -129,10 +143,11 @@ python -m platformio run -t upload                        # COM7
 - **Windows 需保持 `LongPathsEnabled=1`**：8.0.0 的 `framework-arduinoespressif32-esp32-libs` 含 72 条绝对长度 >260 的 `espressif__esp_matter` 头文件路径，2026-11-28 评估后**决定保留 1**（改回 0 会导致编译/头文件访问失败）。
 - **ffmpeg 已固化**：`tools/ffmpeg/ffmpeg.exe` 为静态单文件 ffmpeg 9.0.2（H.264 解码 + MJPEG 编码），不再依赖剪映安装目录。
 - **`unpair` 语义已拆分**：新增 `unpair-cli` 只清 CLI 配对、保留 Android HOGP bond；`scripts/p0-7-cli.py` 改用它，跑完回归 Android 自动重连、无需手动重新配对。原 `unpair` 仍为「清所有 bond + CLI 配对」，保持上游语义。
+- **E 组已完成（2026-11-28 真机验证）**：E6 工具端到端 56/56、E7 断连压力 32/32、E8 标定健康（漂移/过期/换机换分辨率告警，基线存 `%APPDATA%/androidagent/calibration-meta.json`，**不覆盖** `docs/calibration-*`）、E9 HOGP 接管自动检测（真机 GATT 完整、无误报）；离线守卫 `e-probe.py` 84/84。E7 的 `--screen-cycle` / `--dual-drop` 需人工配合熄屏/关蓝牙，脚本与判据已备好。
 
 ## 已知边界
 
-FLAG_SECURE 页面黑屏（GPU 级限制）、相对鼠标需标定、小目标用多次逼近、HID 键盘仅 ASCII（中文走 `paste_text` 剪贴板方案）。详见 `firmware/README.md`。
+FLAG_SECURE 页面黑屏（GPU 级限制）、相对鼠标需标定、小目标用多次逼近、HID 键盘仅 ASCII（中文/多行走 `paste_text` 剪贴板方案）。禁用粘贴的 App（密码框、主屏）会收到剪贴板 DATA 但 `Ctrl+V` 不插入文本，属预期；`type_text` 仍 ASCII-only。详见 `firmware/README.md`、`docs/regression-2026-11-28.md`。
 
 ## 许可证与署名
 
