@@ -89,3 +89,21 @@ def test_stdio_is_utf8_under_non_utf8_locale() -> None:
                        encoding="utf-8", errors="replace", timeout=300)
     assert r.returncode == 0, (r.stdout or "")[-1200:] + (r.stderr or "")[-800:]
     assert "FAIL" not in (r.stdout or "")
+
+
+def test_mcp_stdio_clients_decode_utf8() -> None:
+    """Every script starting `python -m host` must decode stdout as UTF-8.
+
+    The daemon emits UTF-8 bytes. A subprocess with text=True and no encoding
+    uses the OS locale (cp1252 on Windows CI), which raises UnicodeDecodeError
+    on Chinese replies and turns p.stdout into None.
+    """
+    sources = ("p1-probe.py", "p1b-probe.py", "p1-smoke.py",
+               "e6-tools-smoke.py", "e7-link-stress.py",
+               "g-stroke-smoke.py", "p1-reconnect-smoke.py")
+    for name in sources:
+        text = (ROOT / "scripts" / name).read_text(encoding="utf-8")
+        idx = text.find('"-m", "host"')
+        assert idx >= 0, f"{name} no longer starts the daemon"
+        assert 'encoding="utf-8"' in text[idx:idx + 400], (
+            f"{name} must decode the MCP stdio stream as UTF-8")

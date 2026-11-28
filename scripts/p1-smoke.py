@@ -63,7 +63,7 @@ def main() -> int:
     try:
         p = subprocess.run([sys.executable, "-m", "host"], cwd=str(ROOT), env=env,
                            input=payload, capture_output=True, text=True,
-                           timeout=a.timeout)
+                           encoding="utf-8", errors="replace", timeout=a.timeout)
     except subprocess.TimeoutExpired:
         print("FAIL: daemon did not finish within timeout", flush=True)
         return 2

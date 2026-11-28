@@ -61,15 +61,23 @@ Version numbers track `host/config.py::SERVER_VERSION` / `pyproject.toml`.
 
 ### Fixed
 
-- **MCP stdio is now explicitly UTF-8**: `host/daemon.py` writes encoded bytes
-  instead of relying on the process locale. GitHub Actions Windows runners use
-  cp1252, so a `json.dumps(..., ensure_ascii=False)` reply containing Chinese
-  (E8 calibration hints in `device_info`) raised `UnicodeEncodeError` and killed
-  the whole stdio round trip (`p1` 59/60, `g-stroke-mock` 5/6). A new pytest
-  guard pins `PYTHONIOENCODING=cp1252` so this stays covered on every OS; CI
-  deliberately does NOT set `PYTHONIOENCODING` so Windows keeps acting as a
-  hostile-encoding regression environment. `ruff check .`, `pytest -q` (15/15)
-  and the full suite under cp1252 all pass. No firmware change / re-flash.
+- **MCP stdio is explicitly UTF-8 on both ends** (the first real CI run exposed
+  a Windows-only cp1252 failure):
+  - Write side: `host/daemon.py` now writes UTF-8 bytes via `_write_utf8()`
+    instead of relying on the process locale. A `json.dumps(ensure_ascii=False)`
+    reply containing Chinese (E8 calibration hints in `device_info`) raised
+    `UnicodeEncodeError` and killed the whole stdio round trip.
+  - Read side: every client that starts `python -m host` (the `p1` / `p1b` /
+    `p1-smoke` probes and the `e6` / `e7` / `g-stroke` / `p1-reconnect` smoke
+    drivers) now passes `encoding="utf-8"`. With `text=True` and no encoding,
+    the OS locale (cp1252 on GitHub Actions `windows-latest`) tried to decode
+    UTF-8 Chinese, raised `UnicodeDecodeError` inside the reader thread and
+    left `stdout=None` — so `p1` reported 59/60 and `g-stroke-mock` 5/6.
+  - Two pytest guards: one pins `PYTHONIOENCODING=cp1252` on every OS, the other
+    statically asserts every daemon client decodes UTF-8. CI deliberately does
+    NOT set `PYTHONIOENCODING`, so Windows keeps acting as a hostile-encoding
+    regression environment. `ruff check .`, `pytest -q` (16/16) and the full
+    suite under cp1252 all pass. No firmware change / re-flash.
 
 ## [0.2.0] - 2026-11-29
 

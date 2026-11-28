@@ -83,7 +83,8 @@ class Daemon:
         self.p = subprocess.Popen(
             [sys.executable, "-m", "host"], cwd=str(ROOT), env=env,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE, text=True, bufsize=1, errors="replace")
+            stderr=subprocess.PIPE, text=True, bufsize=1,
+            encoding="utf-8", errors="replace")
         self.q: queue.Queue = queue.Queue()
         self._id = 0
         self.stderr: list[str] = []

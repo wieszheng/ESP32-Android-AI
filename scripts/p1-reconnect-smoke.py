@@ -49,7 +49,7 @@ class Daemon:
             stderr=subprocess.PIPE, text=True, bufsize=1,
             # Windows child processes (e.g. taskkill) may emit GBK text; never
             # let a decoding error kill the stderr reader thread.
-            errors="replace")
+            encoding="utf-8", errors="replace")
         self.q: queue.Queue = queue.Queue()
         self._id = 0
         threading.Thread(target=self._pump, daemon=True).start()

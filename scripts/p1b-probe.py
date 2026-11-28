@@ -251,7 +251,8 @@ def stdio_check() -> None:
     payload = "\n".join(json.dumps(m) for m in msgs) + "\n"
     try:
         p = subprocess.run([sys.executable, "-m", "host"], cwd=str(ROOT), env=env,
-                           input=payload, capture_output=True, text=True, timeout=45)
+                           input=payload, capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=45)
         lines = [l for l in p.stdout.splitlines() if l.startswith("{")]
         ck("stdio p1b: 3 replies", len(lines) == 3,
            f"rc={p.returncode} lines={len(lines)} stderr={p.stderr[-200:]!r}")
