@@ -88,10 +88,12 @@ aad    = 前 5 字节 (type + ctr)
 递增 link generation。修复前每次电脑侧 worker 重连都会清掉全局 `subscribed`，
 导致后续报告全部 `Bluetooth HID report failed`。
 
-> **`unpair` 的副作用**：`ble_unpair()` = `cli_session_forget_all()` +
-> `NimBLEDevice::deleteAllBonds()`（底层 `ble_store_clear()`），会**连 Android
-> 的 HOGP bond 一起清掉**。手机侧配对记录还在但板子不认，因此不会自动重连，
-> 必须手动连回。`scripts/p0-7-cli.py` 跑过之后尤其要注意。按项目决定暂不拆分语义。
+> **`unpair` 副作用与 `unpair-cli`（2026-11-28 已拆分）**：`ble_unpair()` =
+> `ble_unpair_cli()` + `NimBLEDevice::deleteAllBonds()`（底层 `ble_store_clear()`），
+> 会**连 Android 的 HOGP bond 一起清掉**，手机侧配对记录还在但板子不认，不会
+> 自动重连、必须手动连回。`ble_unpair_cli()` 只调 `cli_session_forget_all()`，
+> **保留 bond**，专供回归脚本使用。`scripts/p0-7-cli.py` 已改用 `unpair-cli`，
+> 跑完后 Android 凭 bond 自动重连，无需手动配对；只有显式发 `unpair` 才需重配。
 
 ## 2. 命令 DSL
 
@@ -179,7 +181,8 @@ HID 键盘本身只有 ASCII，`type` / `key` 命令不处理 Unicode。**中文
 | `diag` | `ok {"sent":…,"failed":…,"maxMs":…}` HID 报告计数 |
 | `status` | `ok`，并立即推一条 status |
 | `result ID` | `ok <id> <body>`，从最近 8 条回复中查；未知回 `err unknown id N` |
-| `unpair` | `ok`，清除 bond 与 NVS 配对 |
+| `unpair-cli` | `ok`，只清 NVS 里的 CLI 配对，**保留 Android HOGP bond** |
+| `unpair` | `ok`，清除所有 bond 与 NVS 配对（上游语义） |
 
 **`result ID` 是重要的可靠性契约**：BLE notify 可能丢，重发一个 `tap` 会导致
 重复点击。客户端在 reply 超时时应先 `result <id>` 查询，而不是重发动作。

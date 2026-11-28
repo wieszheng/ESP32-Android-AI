@@ -127,7 +127,8 @@ ready as 'ESP32 Agent A1B2', heap=198764
 | `key COMBO` | `ctrl+c` / `shift+a` / `alt+tab` / `enter` / `f1`… / `back`(ESC) |
 | `reset` | 释放所有按键、修饰键、consumer 控制，可安全重试 |
 | `result ID` | 幂等查询最近 8 条回复（reply 丢了不要重发动作） |
-| `unpair` | 清除所有 bond 与 CLI 配对 |
+| `unpair-cli` | 只清 CLI 配对（NVS），**保留 Android HOGP bond**；回归脚本专用 |
+| `unpair` | 清除所有 bond 与 CLI 配对（上游语义，会令 Android 需手动重配） |
 
 **Android 新增**（ColorOS 16 / Android 16 逐键实测通过，见 [P0-6 报告](../docs/p0-findings.md)）：`homescreen`(AC Home→HOME)、`back`(AC Back→BACK)、`recents`(Alt+Tab→RECENT_APPS_SWITCHER)、`volup`/`voldn`(±10 音量)、`menu`、`mute` / `playpause`、`wake`（`REL_X +1/-1` 净零双报告唤醒熄屏，约 235 ms；**零位移报告无效**，详见 [P0-6 报告](../docs/p0-findings.md) 的 wake 节）。
 
@@ -151,7 +152,7 @@ ready as 'ESP32 Agent A1B2', heap=198764
 - **中文输入（已实现）**：固件 HID 键盘只有 ASCII，电脑侧 `host/actions.py::paste_text` 用 scrcpy `SET_CLIPBOARD`（`paste=0`，只写剪贴板数据）把 UTF-8 文本送进手机，再由本固件的 `key ctrl+v` 完成粘贴。`adb` / scrcpy 不注入任何输入事件。
 - **P0-8 断连安全**：NimBLE-Arduino 2.6.0 的 `onDisconnect(srv, NimBLEConnInfo&, int reason)` 按 `connInfo.getConnHandle()` 区分中心设备。电脑侧 `...0010` / `...0000` central 断开只重置 CLI 会话，**不清除 Android 的 HID 订阅**；HID 订阅者逐个记录在 `ble_hid.cpp` 的 `hidPeers[]`（每个输入报告一个 bit）。任意断连都会 `command_on_disconnect()`：清空命令队列、取消 `press_for` 定时按住、递增 link generation，使断连前排队的命令不会在新链路上执行（host 同样不 replay）。详细原理见 `src/ble_link.cpp` / `src/command.cpp` 注释。
 - **P0-9 边界**：`command_push()` 拒绝控制字符与 ≥256 字节的命令行；`runCommand()` 用 `strtol` 严格解析数值（旧 `String::toInt()` 会把 `abc` 静默变 0）；`pace.c` 的无上界报告循环由 `MOVE_MAX_UNITS=4096` / `MOVE_MAX_REPORTS=1200` 兜底；`cli_session.cpp::plain()` 的明文栈缓冲改为 `CLI_PLAIN_CAP=96` 并显式截断（最长的内置错误 78 B，旧 `out[80]` 只剩 1 B 余量）。电脑侧另有 `host/validate.py` 做同源校验。
-- **`unpair` 仍会清掉 Android 的 HOGP bond**：`ble_unpair()` = `cli_session_forget_all()` + `NimBLEDevice::deleteAllBonds()`，手机侧配对记录还在但板子不认，必须手动连回。按项目决定暂不拆分语义。
+- **`unpair` 与 `unpair-cli` 已拆分（2026-11-28）**：`ble_unpair_cli()` 只调 `cli_session_forget_all()` 清 CLI 配对、不动 bond；`ble_unpair()` 在此基础上再调 `NimBLEDevice::deleteAllBonds()`（上游全清语义保留）。`scripts/p0-7-cli.py` 改用 `unpair-cli`，因此 RTS 硬复位后 Android 凭 bond 自动重连，不再需要手动配对。**只有显式发 `unpair` 才会清掉 Android bond**。
 - **Windows 桌面探测（P0-7 已解决）**：Windows 把 HOGP 设备接管为系统蓝牙鼠标时，板子停止广播、WinRT 只返回缓存的标准服务，`...0000` / `...0010` 都看不到。先在 Windows 蓝牙设置里**忘记该设备**，板子重新广播后 `bleak` 就能看到全部厂商服务（P0-7 实测 `...0010` 的 `0011/0012/0013` 三个特征齐全）。固件侧另修了 `onConnect` 连接态继续广播，避免被单个 central 独占。同进程断开重连会触发 WinRT `ERROR_OPERATION_ABORTED`，`scripts/p0-7-cli.py` 把重连放进全新 Python 进程规避。
 - **Recents（已验证）**：Android 没有标准 HID "Recent Apps" usage，`recents` 走键盘 `Alt+Tab`，在 ColorOS 16 上触发 `KEY_GESTURE_TYPE_RECENT_APPS_SWITCHER` 并打开任务卡片。`key esc` 是 `CLOSE_ALL_DIALOGS`、`menu` 是 `KEY_COMPOSE`，**都不能当返回/最近任务用**；返回只用 `back`。
 - **`type` 超长文本**：4 s 预算约 250 字节，客户端应分块发送。

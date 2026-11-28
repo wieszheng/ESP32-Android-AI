@@ -56,7 +56,7 @@ python -m host.cli_client --vectors docs/upstream-cli-vectors.json   # 20/20 上
 python scripts/p1-probe.py                               # P1 离线契约自检，54/54
 python scripts/p1b-probe.py                              # 第一批增强离线自检，73/73
 python scripts/p1c-probe.py                              # 第二批增强离线自检，56/56
-python scripts/p0-89-probe.py                            # 固件断连安全/边界/2.x 迁移离线自检，76/76
+python scripts/p0-89-probe.py                            # 固件断连安全/边界/2.x 迁移离线自检，81/81
 python -m host                                           # 启动 MCP server（默认 ble 加密通道）
 
 # 需要真机（手机 + 板子 + adb）
@@ -113,7 +113,7 @@ python -m platformio run -t upload                        # COM7
 | 检查 | 结果 |
 |---|---|
 | `py_compile host/*.py scripts/*.py` | PASS |
-| `p1-probe.py` / `p1b-probe.py` / `p1c-probe.py` / `p0-89-probe.py` | **54/54 · 73/73 · 56/56 · 76/76** |
+| `p1-probe.py` / `p1b-probe.py` / `p1c-probe.py` / `p0-89-probe.py` | **54/54 · 73/73 · 56/56 · 81/81** |
 | 上游 CLI 黄金向量 | **20/20** |
 | `p1-smoke.py --transport plain --with-actions` | 真机 PASS（`fw 0.1.0`、1080×2376 非 mock PNG、k 实测 2.02067） |
 | `p1-reconnect-smoke.py` | **10/10**，worker PID 两次变化、`reconnects>=1`，daemon 不重启 |
@@ -122,12 +122,13 @@ python -m platformio run -t upload                        # COM7
 
 模块细节与运行方式见 `host/README.md`。
 
-## 尚未烧录 / 待确认
+## 当前状态（2026-11-28 已真机验证）
 
-- **P0-8 / P0-9 固件改动已编译通过，但尚未 `upload`**：烧录会硬复位板子并打断 Android 蓝牙，按「分批交付，先低风险」留到下一次统一真机验证。烧录后需跑 `p0-6-keys.py` / `p0-6-wake.py` / `calibrate.py --quick`，并确认「电脑侧 worker 反复重连后 Android HID 仍可用」。
-- **固件依赖已升到最新（2026-11-28）**：`espressif32 8.0.0` / Arduino-ESP32 core 3.3.12 / IDF 5.5.x / GCC 14.2 / NimBLE-Arduino 2.6.0（原 6.13.0 / 2.0.17 / IDF 4.4 / GCC 8.4 / 1.4.3）。源码已按 2.x 破坏性 API 全量适配、编译零警告，清单见 `docs/PORTING.md` §10。**跨 IDF 大版本，首次烧录后 Android 可能需要在蓝牙设置里重新配对**；Windows 需 `LongPathsEnabled=1` 才能装齐 `framework-arduinoespressif32-esp32-libs`。
-- **ffmpeg 已固化**：`tools/ffmpeg/ffmpeg.exe` 现为静态单文件 ffmpeg 9.0.2（H.264 解码 + MJPEG 编码），不再依赖剪映安装目录；`find_ffmpeg()` 优先命中它，真机 `scrcpy-smoke.py` 22/22。
-- `unpair` 语义优化（拆分 CLI 配对与 HOGP bond）**暂不做**，见 `.workbuddy/memory/MEMORY.md`。
+- **固件已 `erase + upload` 并全量真机验证**：P0-8 / P0-9 / IDF 5.5 迁移全部在板子上跑通；Android 重新配对后 Mouse+Keyboard 正常，`peers: 2` 双 central 稳定；keys 7/7、wake 355 ms、`calibrate.py --quick`、scrcpy-smoke 22/22 全 PASS。`erase` 清 bond 需手动重配，**只 `upload` 不 `erase` 则 Android 自动重连**。
+- **依赖为最新版**：`espressif32 8.0.0` / Arduino-ESP32 core 3.3.12 / IDF 5.5.x / GCC 14.2 / NimBLE-Arduino 2.6.0（原 6.13.0 / 2.0.17 / IDF 4.4 / GCC 8.4 / 1.4.3）。2.x 破坏性 API 适配清单见 `docs/PORTING.md` §10；编译零警告。
+- **Windows 需保持 `LongPathsEnabled=1`**：8.0.0 的 `framework-arduinoespressif32-esp32-libs` 含 72 条绝对长度 >260 的 `espressif__esp_matter` 头文件路径，2026-11-28 评估后**决定保留 1**（改回 0 会导致编译/头文件访问失败）。
+- **ffmpeg 已固化**：`tools/ffmpeg/ffmpeg.exe` 为静态单文件 ffmpeg 9.0.2（H.264 解码 + MJPEG 编码），不再依赖剪映安装目录。
+- **`unpair` 语义已拆分**：新增 `unpair-cli` 只清 CLI 配对、保留 Android HOGP bond；`scripts/p0-7-cli.py` 改用它，跑完回归 Android 自动重连、无需手动重新配对。原 `unpair` 仍为「清所有 bond + CLI 配对」，保持上游语义。
 
 ## 已知边界
 

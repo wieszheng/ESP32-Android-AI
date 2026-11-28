@@ -212,10 +212,15 @@ Windows 需启用 `HKLM\SYSTEM\CurrentControlSet\Control\FileSystem\LongPathsEna
 可用一次性 `sitecustomize` 旁路锁（只放进本次编译的 `PYTHONPATH`，不改任何
 PlatformIO 安装文件）。
 
-**状态**：源码已适配、静态守卫 `scripts/p0-89-probe.py` **76/76**（12 条
-2.x 迁移守卫 + 6 条 plain/重连防回归守卫）；2026-11-28 已完成
-`erase + upload` 真机烧录并重新配对，Android 自动重连后双 central
-(`peers: 2`) 与 HID 均验证通过。
+**2026-11-28 评估结论**：`LongPathsEnabled` **保持 1，不回退到 0**。实测
+`.pio/packages/framework-arduinoespressif32-esp32-libs` 下仍有 **72 条绝对长度
+>260 字符**的路径（`espressif__esp_matter/connectedhomeip/...` 头文件），改回 0
+会让 PlatformIO / 编译器无法访问这些文件；保留该开关无副作用。
+
+**状态**：源码已适配、静态守卫 `scripts/p0-89-probe.py` **81/81**（12 条
+2.x 迁移守卫 + 6 条 plain/重连防回归守卫 + 5 条 `unpair` 拆分守卫）；
+2026-11-28 已完成 `erase + upload` 真机烧录并重新配对，Android 自动重连后
+双 central (`peers: 2`) 与 HID 均验证通过。
 
 ## 11. 烧录后新发现的两个 2.x 坑（已修复）
 

@@ -11,7 +11,7 @@ ANDROID_AGENT_TRANSPORT=mock python -m host         # 离线契约自检
 python scripts/p1-probe.py                           # 54/54 离线断言（含真实 stdio 往返）
 python scripts/p1b-probe.py                          # 73/73 第一批增强断言
 python scripts/p1c-probe.py                          # 56/56 第二批增强断言
-python scripts/p0-89-probe.py                        # 76/76 固件断连安全/边界/2.x 迁移断言
+python scripts/p0-89-probe.py                        # 81/81 固件断连安全/边界/2.x 迁移断言
 python scripts/p1-smoke.py --transport plain --with-actions   # 真机无副作用 smoke
 python scripts/p1-reconnect-smoke.py                 # 真机：杀 worker 后 daemon 自动重连
 python scripts/scrcpy-smoke.py                       # 真机：低延迟取帧 + 中文剪贴板
@@ -66,7 +66,7 @@ python scripts/scrcpy-smoke.py                       # 真机：低延迟取帧 
 
 ## 验证状态
 
-- `p1-probe.py` **54/54**、`p1b-probe.py` **73/73**、`p1c-probe.py` **56/56**、`p0-89-probe.py` **76/76** —— MCP 信封、24 工具、指针数学对齐 P0 标定、`build_request` 契约形状、真实 `python -m host` stdio 子进程往返、intent 原子写、自动重连策略、SET_CLIPBOARD 线格式、FrameSource 回退、固件断连/边界守卫，以及 espressif32 8.0.0 / NimBLE 2.6.0 迁移守卫。
+- `p1-probe.py` **54/54**、`p1b-probe.py` **73/73**、`p1c-probe.py` **56/56**、`p0-89-probe.py` **81/81** —— MCP 信封、24 工具、指针数学对齐 P0 标定、`build_request` 契约形状、真实 `python -m host` stdio 子进程往返、intent 原子写、自动重连策略、SET_CLIPBOARD 线格式、FrameSource 回退、固件断连/边界守卫，以及 espressif32 8.0.0 / NimBLE 2.6.0 迁移守卫。
 - `p1-smoke.py --transport plain --with-actions` **真机 PASS** —— `device_info` 读到 `fw 0.1.0` / `diag sent=961`，`screenshot` 为 1080×2376 非 mock PNG，`calibrate` 实测 k=2.02067（Δ=0.019），`wake` / `press_button HOME` 正确映射到固件命令。
 - `p1-reconnect-smoke.py` **10/10** —— 杀掉 worker 后 daemon 自动拉起全新子进程，worker PID 两次变化、`reconnects>=1`，daemon 本身不重启。
 - `scrcpy-smoke.py` **22/22** —— 1080×2376 帧持续解码，`FrameSource.capture()` 命中 `scrcpy` 且 <150 ms，live 0.0 ms vs `screencap` 539.4 ms，`SET_CLIPBOARD` 写入中文后设备日志出现 `Device clipboard set`。
@@ -75,5 +75,5 @@ python scripts/scrcpy-smoke.py                       # 真机：低延迟取帧 
 
 ## 后续
 
-- 固件 P0-8 / P0-9 改动已编译通过但**尚未烧录**（烧录会硬复位打断 Android 蓝牙）。烧录后需复跑 `p0-6-keys.py` / `p0-6-wake.py` / `calibrate.py --quick`，并专门验证「worker 反复重连后 Android HID 仍可用」。
-- `unpair` 语义优化（拆分 CLI 配对与 HOGP bond）暂不做，见根 `.workbuddy/memory/MEMORY.md`。
+- 固件已 `erase + upload` 真机验证（P0-8 / P0-9 / NimBLE 2.x 迁移），Android HID、双 central 与 worker 反复重连均通过；详见 `docs/regression-2026-11-28.md`。
+- `unpair` 语义已拆分：固件新增 `unpair-cli`（只清 CLI 配对、保留 Android HOGP bond），`scripts/p0-7-cli.py` 改用它；原 `unpair` 仍为全清。

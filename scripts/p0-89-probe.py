@@ -343,6 +343,29 @@ ck("reconnect smoke defaults to ble and keeps the real identity home",
    'default="ble"' in smoke_py and
    'if a.transport == "plain":' in smoke_py)
 
+# --- Part 1c: unpair semantics split (B group) ------------------------------
+# `unpair` used to always deleteAllBonds(), which also erased Android's HOGP
+# bond and forced a manual re-pair after every P0-7 run. The split keeps the
+# upstream full-clear command and adds a CLI-pairing-only variant for tests.
+bl_cpp = (ROOT / "firmware" / "src" / "ble_link.cpp").read_text(encoding="utf-8")
+bl_h = (ROOT / "firmware" / "src" / "ble_link.h").read_text(encoding="utf-8")
+p07 = (ROOT / "scripts" / "p0-7-cli.py").read_text(encoding="utf-8")
+cli_only_body = bl_cpp.split("void ble_unpair_cli()")[1].split("void ble_unpair()")[0]
+full_body = bl_cpp.split("void ble_unpair()")[1]
+
+ck("ble_unpair_cli() forgets CLI pairings but keeps bonds",
+   "cli_session_forget_all();" in cli_only_body and
+   "deleteAllBonds" not in cli_only_body)
+ck("upstream unpair still calls deleteAllBonds()",
+   "NimBLEDevice::deleteAllBonds();" in full_body and
+   "ble_unpair_cli();" in full_body)
+ck("DSL exposes both unpair-cli and unpair",
+   'cmd == "unpair-cli"' in command and 'cmd == "unpair"' in command)
+ck("P0-7 uses unpair-cli, never the bond-clearing unpair",
+   'board.cmd("unpair-cli")' in p07 and 'board.cmd("unpair")' not in p07)
+ck("ble_link.h declares the split API",
+   "void ble_unpair_cli();" in bl_h)
+
 failed = [n for n, ok, _ in CHECKS if not ok]
 for name, ok, detail in CHECKS:
     if not ok:

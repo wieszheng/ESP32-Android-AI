@@ -4,7 +4,8 @@
 Sequence (see docs/p0-checklist.md, "P0-7 加密 CLI 链路"):
   0. RTS-pulse reset over COM7  -> reopens the 3-minute PAIR window; capture
      the boot log (`cli: 0 paired client(s), board id ..., window 180 s`).
-     `unpair` clears any leftover NVS pairing so the run is repeatable.
+     `unpair-cli` clears only the CLI pairing store (bonds kept) so the run
+     is repeatable without dropping Android's HOGP pairing.
   1. scan -> connect -> start_notify(cli_out)
   2. PAIR -> PAIRED, verify the board's PairMAC, keep K in memory only
   3. HELLO -> WELCOME, verify HelloMAC, derive the two AES-128-GCM keys
@@ -298,8 +299,10 @@ async def run(args):
         rec["boot"] = {"paired_clients": int(bm.group(1)), "board_id": bm.group(2),
                        "window_s": int(bm.group(3))} if bm else {}
         # cmd() prepends the id itself; pass the bare command, never "<id> cmd".
-        cid, unpair_reply = board.cmd("unpair")
-        rec["unpair_reply"] = unpair_reply
+        # unpair-cli keeps Android's HOGP bond: the phone auto-reconnects after
+        # the RTS reset instead of needing a manual re-pair (see docs/protocol.md).
+        cid, unpair_reply = board.cmd("unpair-cli")
+        rec["unpair_cli_reply"] = unpair_reply
 
         addr = await find_board(args.scan_timeout)
         rec["address"] = addr

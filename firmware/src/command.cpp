@@ -352,6 +352,7 @@ static String runCommand(const String &body) {
         return "ok " + String(h.id) + " " + h.body;
     return "err unknown id " + String((uint32_t)want);
   }
+  if (cmd == "unpair-cli") { ble_unpair_cli(); return "ok"; }
   if (cmd == "unpair") { ble_unpair(); return "ok"; }
 
   return "err unknown command: " + cmd;

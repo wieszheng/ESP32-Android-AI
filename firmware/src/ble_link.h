@@ -13,7 +13,8 @@ void ble_begin(const String &name);
 void ble_poll();                                  // 1 s status heartbeat
 void ble_reply(const String &line, char origin); // route back to the sender
 void ble_status_now();                           // force one status notify
-void ble_unpair();                               // forget bonds + CLI pairings
+void ble_unpair();        // forget bonds + CLI pairings (upstream semantics)
+void ble_unpair_cli();    // forget CLI pairings only; keep the Android HOGP bond
 
 bool ble_connected();
 uint16_t ble_mtu();

@@ -249,10 +249,19 @@ bool ble_cli_notify(const uint8_t *p, size_t n) {
   return true;
 }
 
-void ble_unpair() {
+void ble_unpair_cli() {
+  // Regression helper for scripts/p0-7-cli.py: clearing the CLI pairing store
+  // is enough to make PAIR repeatable. Deleting the NimBLE bond database would
+  // also erase Android's HOGP bond -- the phone then keeps a pairing the board
+  // no longer recognises and will NOT auto-reconnect (manual re-pair needed).
   cli_session_forget_all();
+  LOGF("ble: CLI pairings forgotten (bonds kept)\n");
+}
+
+void ble_unpair() {
+  ble_unpair_cli();
   NimBLEDevice::deleteAllBonds();
-  LOGF("ble: all bonds and CLI pairings forgotten\n");
+  LOGF("ble: all bonds forgotten\n");
 }
 
 bool ble_connected() { return server && server->getConnectedCount() > 0; }
