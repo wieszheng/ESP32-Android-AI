@@ -84,8 +84,11 @@ def probe_device(adb: str | Path | None = None,
         return None
 
     def run(*args: str) -> str:
+        # DEVNULL is mandatory: an inherited stdin lets `adb shell` consume the
+        # MCP client's first JSON-RPC line while startup is still running.
         r = subprocess.run([exe, *args], capture_output=True, text=True,
-                           timeout=timeout, errors="replace")
+                           timeout=timeout, errors="replace",
+                           stdin=subprocess.DEVNULL)
         return r.stdout if r.returncode == 0 else ""
 
     try:

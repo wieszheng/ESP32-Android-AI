@@ -10,6 +10,30 @@ Version numbers track `host/config.py::SERVER_VERSION` / `pyproject.toml`.
 
 ### Fixed
 
+- **MCP `initialize` no longer times out (2026-11-29)**: after the
+  offline-board fix, clients reported `MCP initialize timed out for
+  "custom-mcp:androidagent"`. Two layered causes, both on the handshake
+  path: (1) `daemon._amain()` awaited `Runtime.start()` (a 13-45 s BLE
+  cold start / WinRT HOGP takeover) BEFORE entering the stdio read loop;
+  (2) during that wait, `subprocess.run` helpers in
+  `calibration_health.py` / `frame_source.py` / `scrcpy.py` inherited the
+  daemon's stdin, so `adb shell` consumed the client's first `initialize`
+  line -- the server then blocked forever on an empty pipe. Measured:
+  mock 0.38 s vs ble never answered; a second `initialize` 20 s later was
+  answered instantly. Aligned with both reference projects
+  (`shenlan-ai/esp32-android-agent` reuses a running workbench; upstream
+  `esp32agent mcp` connects on demand): `_amain()` now enters the read
+  loop immediately, `Runtime.boot()` initializes hardware in a background
+  task, `device_status.startup` / `link_status` report
+  `initializing -> ready`, and device tools return an explicit
+  "device link is still starting" error instead of an assert. All host
+  `subprocess.run` calls now pin `stdin=DEVNULL`. Real-config measurement
+  after the fix: `initialize` 0.42-0.51 s, `tools/list` 0.008 s.
+  Guards: `mcp-client-smoke.py` 24 -> 26 (early-initialize + background
+  boot checks), `mcp-degraded-probe.py` 10 -> 12 (static guards on the
+  handshake path and stdin hygiene). No firmware change, no 28-tool
+  contract change, adb still read-only.
+
 - **MCP server no longer dies when the board is offline (2026-11-29)**:
   trusting `androidagent` in an MCP client while the ESP32 link was in
   Windows HOGP takeover produced `MCP error -32000: Connection closed`.

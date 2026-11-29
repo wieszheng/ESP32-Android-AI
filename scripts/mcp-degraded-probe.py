@@ -13,6 +13,7 @@ The fix keeps the process alive in a degraded state: `link_state()` reports
 from __future__ import annotations
 
 import asyncio
+import re
 import sys
 from pathlib import Path
 
@@ -106,6 +107,24 @@ async def probe_degraded() -> None:
     body = src[start_at:open_at] if start_at >= 0 and open_at > start_at else ""
     ck("start() catches CommandError instead of re-raising",
        "except CommandError" in body and "return self" in body)
+
+    # 5. Static guards for the MCP handshake path itself. Regression for
+    # "MCP initialize timed out": a 14 s `ble` cold start used to block the
+    # stdio read loop, and adb helpers inheriting stdin consumed the client's
+    # first initialize line while the daemon waited.
+    dm = (ROOT / "host" / "daemon.py").read_text(encoding="utf-8")
+    amain = dm.split("async def _amain", 1)[-1]
+    ck("hardware startup is off the stdio handshake path",
+       "create_task(rt.boot())" in amain and "await rt.start()" not in amain,
+       "")
+    bad: list[str] = []
+    for path in sorted((ROOT / "host").glob("*.py")):
+        src = path.read_text(encoding="utf-8")
+        for call in re.findall(r"subprocess\.run\((.*?)\)", src, re.S):
+            if "DEVNULL" not in call:
+                bad.append(path.name)
+    ck("every host subprocess.run pins stdin=DEVNULL", not bad,
+       ",".join(sorted(set(bad))))
 
 
 def main() -> int:

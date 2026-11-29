@@ -39,6 +39,11 @@ If a tap returns `changed: false` or a `landed` coordinate that differs from the
 
 ## Before a task
 
+- **`device_status.startup.ready`** — the MCP handshake answers immediately
+  while the BLE link and scrcpy pipeline initialize in the background. If it
+  is `false`, poll `link_status` rather than sleeping a fixed number of
+  seconds. Device tools return a clear `device link is still starting`
+  error until hardware is ready; local tools always work.
 - `device_status` — one read-only call that negotiates capabilities (allowed actions / keys / buttons / scroll / stroke / text limits), reports transport, link, video, observation mode, calibration and screen size. Prefer it over guessing what the board supports; it sends no command to the board.
 - `memory_recall` with the task words: the user's preferences and app facts.
 - `device_info`: `cmd`, `hid` and `video` must all be healthy. If `hid` is not `paired`, ask the user to pair the board in Android Bluetooth settings within the 3-minute window after power-on.

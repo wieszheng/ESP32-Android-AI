@@ -131,6 +131,11 @@ MCP `tools/call(screenshot)` 会把它转成 `{type:"image", data, mimeType}` + 
 - 方法：`initialize`（`protocolVersion: "2025-06-18"`）、`ping`、`tools/list`、`tools/call`、`resources/list`、`prompts/list`、`logging/setLevel`。
 - 无 `id` 的通知（如 `notifications/initialized`）不回复。
 - 请求按到达顺序串行处理，保证「截图一定跟在它前面的 tap 之后」。
+- **启动与设备解耦**：`initialize` / `tools/list` 在进程启动后毫秒级返回，
+  BLE / scrcpy / 标定由 `Runtime.boot()` 后台任务完成；就绪状态由
+  `device_status.startup`（`initializing → ready`）与 `link_status` 上报，
+  **不得把硬件冷启动放在握手之前**。host 侧所有 `subprocess.run` 必须带
+  `stdin=DEVNULL`，否则 `adb shell` 会吞掉 client 发来的第一行 JSON-RPC。
 - `tools/call` 的错误以 `result.isError = true` 返回，不用 JSON-RPC error。
 
 ## 工具分发注册表（架构 S 级，2026-11-29）

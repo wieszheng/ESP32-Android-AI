@@ -436,6 +436,12 @@ class Runtime:
         self.device_session: DeviceSession | None = None
         # P0-2: in-memory screenshot -> action binding (no I/O, no firmware).
         self.observations = ObservationStore()
+        # MCP stdio readiness is deliberately independent of hardware startup.
+        # `boot()` fills the fields above in a background task; until it
+        # finishes these describe the degraded state honestly.
+        self.ready = False
+        self.start_error: str | None = None
+        self.start_task: asyncio.Task | None = None
 
     async def start(self) -> None:
         # ResilientSession wraps the real link and auto-reconnects in a fresh
@@ -471,6 +477,27 @@ class Runtime:
             except Exception as e:
                 _log(f"calibration check skipped: {type(e).__name__}: {e}")
 
+    async def boot(self) -> None:
+        """Initialize hardware OFF the MCP stdio path.
+
+        Both reference projects keep the stdio handshake independent of the
+        device: shenlan-ai's bridge reuses an already-running workbench and
+        the upstream iPhone CLI connects on demand. A `ble` cold start can
+        take 13-45 s (WinRT / HOGP takeover), so blocking `_amain()` on it
+        made MCP clients report "initialize timed out". Worse, adb helpers
+        that inherited stdin consumed the client's first JSON-RPC line while
+        we waited. `initialize` / `tools/list` now answer in milliseconds and
+        readiness is *reported* by device_status / link_status instead.
+        """
+        try:
+            await self.start()
+        except Exception as e:  # noqa: BLE071 - startup must never kill stdio
+            self.start_error = f"{type(e).__name__}: {e}"
+            _log(f"runtime startup failed: {self.start_error}")
+        else:
+            self.ready = True
+            _log("runtime ready (link + video initialized in background)")
+
     async def call(self, name: str, args: dict, *, internal: bool = False) -> dict:
         """Dispatch one MCP tool through the HANDLERS registry (architecture S-1).
 
@@ -483,7 +510,12 @@ class Runtime:
         if handler is None:
             raise S.CommandError(f"unknown tool {name!r}")
         if handler.kind == "device":
-            assert self.actions is not None
+            if self.actions is None:
+                raise S.CommandError(
+                    "device link is still starting; the MCP server is up but "
+                    "hardware is not ready yet -- retry shortly or call "
+                    "device_status/link_status "
+                    f"({self.start_error or 'startup in progress'})")
         # P0-2: validate the binding BEFORE any HID report can leave the host.
         # A failed action does not consume the observation (the except path
         # skips the consume below), so the agent may retry the same frame.
@@ -523,6 +555,11 @@ class Runtime:
         """P0-3 capability negotiation. LOCAL tool: no board command, no adb."""
         video = self._video_status()
         return {
+            "startup": {
+                "ready": self.ready,
+                "phase": "ready" if self.ready else "initializing",
+                "error": self.start_error,
+            },
             "protocolVersion": C.PROTOCOL_VERSION,
             "serverName": C.SERVER_NAME,
             "serverVersion": C.SERVER_VERSION,
@@ -598,6 +635,14 @@ class Runtime:
 
     def _link_status(self) -> dict:
         sess = self.session
+        if sess is None:
+            # Background boot has not reached R.connect() yet. Reporting
+            # connected=true here would be a lie: getattr(None, "broken") is
+            # None, which the legacy branch below treats as healthy.
+            return {"transport": C.TRANSPORT, "connected": False,
+                    "phase": "initializing", "ready": False,
+                    "reconnects": 0, "error": self.start_error,
+                    "note": "MCP stdio is live; device link is still starting"}
         if hasattr(sess, "link_state"):
             return sess.link_state()
         return {"transport": C.TRANSPORT, "connected": not getattr(sess, "broken", None),
@@ -605,7 +650,9 @@ class Runtime:
 
     def _video_status(self) -> dict:
         if self.scrcpy is None:
-            return {"enabled": False, "error": "scrcpy session not started"}
+            return {"enabled": False, "ready": False,
+                    "phase": "initializing",
+                    "error": "scrcpy session not started"}
         return self.scrcpy.status()
 
     async def _intent_run(self, args: dict) -> dict:
@@ -666,6 +713,15 @@ class Runtime:
             pass
 
     async def close(self) -> None:
+        if self.start_task is not None and not self.start_task.done():
+            self.start_task.cancel()
+            try:
+                await self.start_task
+            except asyncio.CancelledError:
+                pass
+            except Exception as e:
+                _log(f"boot cancel: {type(e).__name__}: {e}")
+        self.start_task = None
         if self.scrcpy:
             self.scrcpy.close()
         if self.session:
@@ -763,8 +819,15 @@ def _log(msg: str) -> None:
 
 async def _amain() -> None:
     rt = Runtime()
-    await rt.start()
     srv = MCPServer(rt)
+    # MCP stdio MUST be answerable before any hardware work starts (see
+    # Runtime.boot). Both the upstream iPhone CLI and shenlan-ai's bridge
+    # separate the handshake from the device: readiness is a tool RESULT,
+    # never a startup gate. Starting the read loop first also means the
+    # daemon itself consumes the client's first line, so no adb child can
+    # inherit stdin and swallow it.
+    boot = asyncio.create_task(rt.boot())
+    rt.start_task = boot
     _log(f"ready transport={C.TRANSPORT} tools={len(TOOLS)}")
     loop = asyncio.get_running_loop()
     try:
@@ -785,6 +848,12 @@ async def _amain() -> None:
             if resp is not None:
                 _emit(resp)
     finally:
+        if not boot.done():
+            boot.cancel()
+            try:
+                await boot
+            except asyncio.CancelledError:
+                pass
         await rt.close()
 
 

@@ -61,9 +61,9 @@ python scripts/p0-observation-probe.py           # 38/38
 python scripts/p0-status-probe.py                # 40/40
 python scripts/s-handlers-probe.py               # 38/38
 python scripts/d-platform-probe.py               # 42/42（三平台路径 / 提示守卫）
-python scripts/l1l4-probe.py                     # 45/45（L1-L4 架构守卫，含 mock 端到端）
-python scripts/mcp-client-smoke.py               # 24/24（真·MCP client stdio 握手，非 in-process）
-python scripts/mcp-degraded-probe.py             # 10/10（板子离线时 MCP server 仍存活）
+python scripts/l1l4-probe.py                     # 51/51（L1-L4 架构守卫，含 mock 端到端）
+python scripts/mcp-client-smoke.py               # 26/26（真·MCP client stdio 握手，含启动即发 initialize）
+python scripts/mcp-degraded-probe.py             # 12/12（板子离线存活 + 握手路径 / stdin 卫生守卫）
 python scripts/e9-hogp-check.py --offline        # 11/11
 python scripts/g-stroke-smoke.py --transport mock # 25/25
 python -m host.cli_client --vectors docs/upstream-cli-vectors.json  # 20/20
@@ -146,7 +146,10 @@ Windows runner 的 cp1252 是**故意保留**的 hostile-locale 回归环境，�
 - `SET_CLIPBOARD`：type 9 + `sequence>0`（8 B BE）+ `paste=0` + len（4 B BE）
   + UTF-8。`cleanup=true` 会删设备 jar。中文 / 多行走 `paste_text`
   （剪贴板数据 + BLE HID `Ctrl+V`）；`type_text` 仍严格 ASCII-only。
-- `adb shell` 启 server 必须 `stdin=DEVNULL`；`adb forward` 后需 ~1.2 s 等
+- **host 侧所有 `subprocess.run` 必须 `stdin=DEVNULL`**：`adb shell` 启
+  server 继承 stdin 会因 EOF 杀掉 session；更隐蔽的是启动期它会把 MCP
+  client 发来的第一行 JSON-RPC 从 daemon 的 stdio 管道里读走
+  （`initialize timed out`，见 §12b）。`adb forward` 后需 ~1.2 s 等
   设备端监听，否则 video/control socket 错位。
 - ffmpeg 不能用 `-fflags nobuffer -flags low_delay`（会 0 帧）；需
   `-probesize 32768`，stdout 用 `read1(65536)`。`power_on` 生产默认关
@@ -264,8 +267,9 @@ Windows runner 的 cp1252 是**故意保留**的 hostile-locale 回归环境，�
   指它会改变「脑在外部」的定位；现已实现，是否回正待拍板。
 - `scripts/mcp-client-smoke.py` 从 `mcpServers` 配置拉起 server 子进程做
   真·握手（`initialize` → `notifications/initialized` → `tools/list` →
-  `tools/call`），UTF-8 字节管道、按 JSON-RPC id 匹配。离线 24/24、真机
-  `--live-loop` 21/21。其余 probe 都是 in-process 或手搓 `tools/call`，
+  `tools/call`），UTF-8 字节管道、按 JSON-RPC id 匹配，且**子进程一拉起
+  就发 `initialize`**（真实 client 时序）。离线 26/26、链路健康时真机
+  `--live-loop` 23/23。其余 probe 都是 in-process 或手搓 `tools/call`，
   **不能代替接入验收**。
 - 实测的两个 MCP 入口缺口（待修，均非接入故障）：① `_h_screenshot` 走
   `Actions.screenshot()`，`ScreenSource.capture_stable()` 的稳态证据**没有
@@ -288,7 +292,31 @@ Windows runner 的 cp1252 是**故意保留**的 hostile-locale 回归环境，�
   没装 `bleak`，只有 WorkBuddy 内置解释器
   （`~/.workbuddy/binaries/python/versions/3.13.12/python.exe`）有完整依赖；
   `"python"` 解析到哪个取决于客户端进程 PATH。另外 client 在连接失败后
-  会给条目写 `"disabled": true`，修好后要手动去掉再重新 Trust。
+  会  给条目写 `"disabled": true`，修好后要手动去掉再重新 Trust。
+- **`initialize timed out` 的根因是握手路径，不是协议（2026-11-29）**：
+  修掉 `Connection closed` 后 client 又报
+  `MCP initialize timed out for "custom-mcp:androidagent"`。实测 `mock`
+  通道 `initialize` 0.38 s，`ble` 通道**永不回**（20 s 后补发第二条立刻
+  秒回）。两层原因：① `daemon._amain()` 把 `await rt.start()`（BLE 冷启动
+  13–45 s / HOGP takeover）放在 stdio 读循环**之前**，压过 client 握手超时；
+  ② 这十几秒里 `calibration_health.py` / `frame_source.py` / `scrcpy.py`
+  的 `subprocess.run(...)` **继承了 daemon 的 stdin**，`adb shell` 把
+  client 发来的第一行 `initialize` JSON 消费掉，server 开始读时管道已空。
+  **所有 host 侧 `subprocess.run` 必须 `stdin=DEVNULL`**（§9 记的是同一坑
+  的另一种表现：EOF 杀 session）。已对齐两个参考项目
+  （`shenlan-ai/esp32-android-agent` 的 stdio bridge 复用常驻 workbench；
+  上游 `esp32agent mcp` 按需连板）：`_amain()` 立刻进读循环，
+  `Runtime.boot()` 后台初始化；`device_status.startup` / `link_status`
+  如实报 `initializing → ready`，未就绪时 device 工具返回明确
+  `CommandError` 而非 assert 崩溃。`mcp-client-smoke.py` 新增「启动即发
+  `initialize` ≤5 s」「后台 boot 报 ready」两条守卫，
+  `mcp-degraded-probe.py` 新增「握手路径不含 `await rt.start()`」「所有
+  `subprocess.run` 带 DEVNULL」两条静态守卫。修后实测 `initialize`
+  **0.42–0.51 s**、`tools/list` 0.008 s。
+- 验收脚本**禁止先等 stderr 的 `ready` 日志再发 `initialize`**：那正是
+  当初掩盖两个 bug 的写法。真实 MCP client 是进程一拉起就握手；
+  `ready transport=` 只表示 stdio 就绪，硬件就绪看
+  `device_status.startup.ready`。
 
 ## 13. 仓库 / 发布
 

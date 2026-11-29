@@ -59,7 +59,8 @@ def _ffmpeg_works(exe: str) -> bool:
     its install directory; only accept binaries that actually execute."""
     try:
         r = subprocess.run([exe, "-hide_banner", "-version"],
-                           capture_output=True, timeout=10)
+                           capture_output=True, timeout=10,
+                           stdin=subprocess.DEVNULL)
         return r.returncode == 0
     except Exception:
         return False
@@ -173,8 +174,11 @@ class ScrcpySession:
     def _adb(self, *args: str, timeout: float = 20) -> subprocess.CompletedProcess:
         # Python subprocess args never go through Git Bash path conversion, so
         # /data/local/tmp/... stays intact (unlike calling adb from a shell).
+        # stdin=DEVNULL keeps `adb shell` from consuming the MCP stdio pipe
+        # (the daemon's own stdin) during startup.
         return subprocess.run([self.adb, *args], capture_output=True,
-                              text=True, timeout=timeout, errors="replace")
+                              text=True, timeout=timeout, errors="replace",
+                              stdin=subprocess.DEVNULL)
 
     def _connect(self, deadline: float) -> socket.socket:
         last: Exception | None = None

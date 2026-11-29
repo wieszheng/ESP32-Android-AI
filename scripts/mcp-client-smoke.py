@@ -97,6 +97,26 @@ class McpClient:
             time.sleep(0.05)
         return None
 
+    def wait_runtime_ready(self, timeout: float = 90.0) -> bool:
+        """Hardware startup is a background task; readiness is a TOOL RESULT.
+
+        Never sleep a fixed amount and never gate `initialize` on this state.
+        `device_status.startup.ready` flips once the link / video pipeline has
+        been initialized, even when the board stays offline (degraded mode).
+        """
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            try:
+                st = data_of(self.call("device_status", timeout=10))
+                if (st.get("startup") or {}).get("ready"):
+                    return True
+            except Exception:
+                pass
+            if self.proc.poll() is not None:
+                return False
+            time.sleep(0.5)
+        return False
+
     @staticmethod
     def _encode(msg: dict) -> bytes:
         return (json.dumps(msg, ensure_ascii=False, separators=(",", ":"))
@@ -229,19 +249,20 @@ def main() -> int:
     client: McpClient | None = None
     try:
         client = McpClient(spec, env_extra)
-        ready = client.wait_ready()
-        ck("server starts and logs ready", ready is not None,
-           ready or f"stderr: {' | '.join(client.err_lines[-6:])}")
-        if ready is None:
-            notes.append("server stderr (tail): "
-                         + " | ".join(client.err_lines[-40:]))
-            raise RuntimeError("server did not become ready")
-
+        # A real MCP client fires `initialize` the instant the child is
+        # spawned. Do NOT wait for a "ready" log first: that used to hide a
+        # 14 s hardware-startup gate and let adb children consume the first
+        # JSON-RPC line off the inherited stdin ("initialize timed out").
+        t_init = time.monotonic()
         init = client.request("initialize", {
             "protocolVersion": "2025-06-18",
             "capabilities": {},
             "clientInfo": {"name": "mcp-client-smoke", "version": "1.0"},
-        })
+        }, timeout=5.0)
+        init_latency = time.monotonic() - t_init
+        ck("initialize answers within 5 s of process start (no startup gate)",
+           "result" in init and init_latency < 5.0,
+           f"latency={init_latency:.3f}s")
         res = init.get("result") or {}
         ck("initialize.protocolVersion", bool(res.get("protocolVersion")),
            res.get("protocolVersion", ""))
@@ -272,6 +293,16 @@ def main() -> int:
         ck("every tool has a description",
            all(isinstance(t.get("description"), str) and t.get("description")
                for t in tools), "")
+
+        # stdio is already usable; hardware boot runs in the background and
+        # reports its phase through device_status.startup. The client never
+        # has to guess or sleep a fixed amount.
+        boot_ok = client.wait_runtime_ready(timeout=90)
+        ck("background hardware boot reports ready via device_status.startup",
+           boot_ok, f"stderr: {' | '.join(client.err_lines[-4:])}")
+        ready = client.wait_ready(timeout=5)
+        ck("server logs stdio ready promptly", ready is not None,
+           ready or f"stderr: {' | '.join(client.err_lines[-6:])}")
 
         status = client.call("device_status")
         st = data_of(status)

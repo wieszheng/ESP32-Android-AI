@@ -59,8 +59,10 @@ class FrameSource:
         self.scrcpy = session
 
     def _run(self, args: list[str], timeout: float = 45) -> subprocess.CompletedProcess:
+        # Never inherit the daemon's MCP stdio stdin (see AGENTS.md section 9).
         return subprocess.run([self.adb, *args], capture_output=True,
-                              timeout=timeout, check=False)
+                              timeout=timeout, check=False,
+                              stdin=subprocess.DEVNULL)
 
     def capture(self) -> Frame:
         if self.mock:

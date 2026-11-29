@@ -63,8 +63,8 @@ scripts/               P0 真机取证 + P1/E/G/P0/S 组离线守卫与真机 sm
   doctor.py            C 组：一次性只读体检（含 opt-in 串口 / BLE 探针）
   s-handlers-probe.py  S 组：注册表完整性 + 协议层解耦 + 28 工具全量分发，38/38
   d-platform-probe.py  D 组：三平台 adb 解析 / 提示 / 取证脱敏静态守卫，42/42
-  l1l4-probe.py        L 组：L1-L4 架构守卫 + mock 端到端目标，45/45
-tests/test_probes.py   pytest 适配层：把全部离线 probe 包成 20 个用例
+  l1l4-probe.py        L 组：L1-L4 架构守卫 + mock 端到端目标，51/51
+tests/test_probes.py   pytest 适配层：把全部离线 probe 包成 22 个用例
 .github/workflows/ci.yml Ubuntu/Windows × Py 3.10/3.12 + macOS × Py 3.12 的 lint + 离线回归
 docs/                  协议、P0 实测报告、清单、标定数据、上游协议原文、Agent 规则
 tools/                 截图证据 p0-captures/、adb、scrcpy-server、ffmpeg（多为 gitignore）
@@ -86,8 +86,8 @@ python scripts/p0-observation-probe.py                   # P0-2 observation 契�
 python scripts/p0-status-probe.py                        # P0-3 device_status / stop，40/40
 python scripts/s-handlers-probe.py                       # S 级注册表 / 协议层解耦守卫，38/38
 python scripts/d-platform-probe.py                      # D 级三平台守卫，42/42
-python scripts/l1l4-probe.py                            # L1-L4 架构守卫 + mock 端到端，45/45
-python scripts/mcp-degraded-probe.py                     # 板子离线时 MCP server 仍存活，10/10
+python scripts/l1l4-probe.py                            # L1-L4 架构守卫 + mock 端到端，51/51
+python scripts/mcp-degraded-probe.py                     # 离线存活 + 握手路径 / stdin 卫生守卫，12/12
 python -m pytest -q                                      # 22 项适配：一把跑完全部离线 probe
 python -m ruff check .                                   # 全项目 lint
 python -m host                                           # 启动 MCP server（默认 ble 加密通道）
@@ -180,10 +180,16 @@ python scripts/doctor.py --offline --json      # CI 本地自检
 重新 Trust。板子离线时 server 仍降级存活（`connected=false` + 真实原因，
 后台自动重连），不会再把连接整个关掉。
 
-默认走 `ble` 加密通道（可用环境变量 `ANDROID_AGENT_TRANSPORT=mock|plain|ble` 切换）。接入验收用真·MCP client 走完整 stdio 握手，不是 in-process RPC：
+**握手与设备初始化解耦**：server 启动后 `initialize` / `tools/list` 毫秒级返回，
+BLE 链路、scrcpy 与标定在 `Runtime.boot()` 后台任务里完成；外部 Agent 用
+`device_status.startup.ready` 或 `link_status` 判断硬件是否就绪，**不要 sleep
+固定秒数、也不要等某条日志**。板子离线时 `link_status` 如实报
+`phase=initializing / connected=false`，device 工具给出明确错误，server 不关连接。
+
+默认走 `ble` 加密通道（可用环境变量 `ANDROID_AGENT_TRANSPORT=mock|plain|ble` 切换）。接入验收用真·MCP client 走完整 stdio 握手，不是 in-process RPC，且**子进程一拉起就发 `initialize`**（真实 client 时序）：
 
 ```bash
-python scripts/mcp-client-smoke.py --transport mock                    # 24/24 离线
+python scripts/mcp-client-smoke.py --transport mock                    # 26/26 离线
 python scripts/mcp-client-smoke.py --config ~/.workbuddy/mcp.json --transport ble --live-loop
 ```
 
@@ -263,7 +269,7 @@ focus / node / stable，**工具返回 ok 不等于 UI 响应**。stdio 读写�
 |---|---|
 | `python -m ruff check .` / `py_compile` | 全绿 |
 | `python -m pytest -q`（22 项适配，正常 + cp1252） | **22/22 · 全绿** |
-| 全部离线 probe（含 `l1l4-probe.py` 45/45、`mcp-client-smoke.py` 24/24、`mcp-degraded-probe.py` 10/10） | 全部通过 |
+| 全部离线 probe（含 `l1l4-probe.py` 51/51、`mcp-client-smoke.py` 26/26、`mcp-degraded-probe.py` 12/12） | 全部通过 |
 | `python -m host.task_runner --goal` （mock 端到端） | **5/5 步 · ok=true · 1.09 s** |
 | 上游 CLI 黄金向量 | **20/20** |
 
