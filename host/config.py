@@ -10,13 +10,49 @@ actions / pointer never hard-code magic numbers. Provenance:
 from __future__ import annotations
 
 import os
+import shutil
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 
 # --- tools / paths -----------------------------------------------------------
-ADB = Path(os.environ.get(
-    "ANDROID_AGENT_ADB", str(ROOT / "tools" / "platform-tools" / "adb.exe")))
+def _adb_name() -> str:
+    """platform-tools ships adb.exe on Windows and adb (no suffix) elsewhere."""
+    return "adb.exe" if os.name == "nt" else "adb"
+
+
+def _choose_adb(override: str | None, local: Path,
+                local_exists: bool, path_hit: str | None) -> Path:
+    """Pure decision, injectable so scripts/d-platform-probe.py can assert it.
+
+    Precedence: explicit ANDROID_AGENT_ADB > project-local binary for THIS
+    platform > PATH (shutil.which) > the old diagnostic path (so error messages
+    still name the expected location when nothing is installed).
+    """
+    if override:
+        return Path(override)
+    if local_exists:
+        return local
+    if path_hit:
+        return Path(path_hit)
+    return local
+
+
+def resolve_adb() -> Path:
+    """D-1: never hard-code adb.exe on macOS / Linux.
+
+    The old default pointed at tools/platform-tools/adb.exe everywhere. On a
+    Mac with `brew install android-platform-tools` (or a downloaded darwin
+    platform-tools) that path does not exist, and ScrcpySession.start() /
+    FrameSource only check Path(adb).is_file() -> no frames at all, including
+    the screencap fallback. Keep the Windows behaviour byte-identical.
+    """
+    override = os.environ.get("ANDROID_AGENT_ADB")
+    local = ROOT / "tools" / "platform-tools" / _adb_name()
+    return _choose_adb(override, local, local.is_file(), shutil.which("adb"))
+
+
+ADB = resolve_adb()
 CAPTURE_DIR = ROOT / "tools" / "p0-captures"
 
 

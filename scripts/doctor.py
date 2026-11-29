@@ -5,9 +5,10 @@ Checks Python / dependencies / pair keys / external binaries, plus (when the
 phone is attached) adb device state, HID Mouse+Keyboard, HOGP bond, wakefulness
 and logical resolution. Optional deeper probes are opt-in:
 
-  --serial COM7   open the CP210x debug port (DTR/RTS LOW *before* open(), the
-                  iron rule) and send only `info` / `status`
-  --ble           Windows BLE scan for `ESP32 Agent ...` advertising
+  --serial PORT  open the CP210x debug port (DTR/RTS LOW *before* open(), the
+                 iron rule) and send only `info` / `status`. Windows: COM7;
+                 macOS: /dev/cu.usbserial-*; Linux: /dev/ttyUSB*
+  --ble          BLE scan for `ESP32 Agent ...` advertising
 
 HARD RULE: this script NEVER issues `adb shell input ...`. Every action on the
 phone goes out as a BLE HID report from the ESP32. All adb calls here are
@@ -16,6 +17,7 @@ a live BLE link on some hosts.
 
     python scripts/doctor.py
     python scripts/doctor.py --serial COM7 --ble
+    python scripts/doctor.py --serial /dev/cu.usbserial-0001 --ble
     python scripts/doctor.py --offline --json    # CI self-test, never fails
 """
 from __future__ import annotations
@@ -24,6 +26,7 @@ import argparse
 import asyncio
 import importlib.util
 import json
+import platform
 import re
 import shutil
 import subprocess
@@ -42,6 +45,29 @@ def add(name: str, status: str, detail: str = "", hint: str = "") -> None:
     """status: ok | warn | fail | skipped."""
     CHECKS.append({"name": name, "status": status,
                    "detail": str(detail)[:300], "hint": hint})
+
+
+def serial_examples(system: str = "") -> str:
+    """D-1: CP210x port names differ per host OS (injectable for guards)."""
+    system = system or platform.system()
+    if system == "Darwin":
+        return "/dev/cu.usbserial-*"
+    if system == "Linux":
+        return "/dev/ttyUSB*"
+    return "COM7"
+
+
+def ble_hint(system: str = "") -> str:
+    """D-1: the Windows 'forget device' remedy does not apply elsewhere."""
+    system = system or platform.system()
+    if system == "Windows":
+        return "Windows 需开启蓝牙；若被系统当鼠标接管，先在蓝牙设置「忘记此设备」。"
+    if system == "Darwin":
+        return ("macOS 需在「系统设置 → 隐私与安全性 → 蓝牙」给终端授权并从 "
+                "Terminal.app 启动；若被接管为鼠标，在「系统设置 → 蓝牙」"
+                "选「忽略此设备」。")
+    return ("Linux 需确认 BlueZ / D-Bus 权限；若被接管为鼠标，用 "
+            "`bluetoothctl remove <addr>` 移除配对。")
 
 
 def adb_exe() -> str | None:
@@ -216,7 +242,7 @@ def check_serial(port: str) -> None:
         ok = bool(re.search(r"^1 ok\b", buf, re.M))
         add("serial", "ok" if ok else "fail",
             (buf.strip().splitlines() or ["no reply"])[-1][:160],
-            "检查 COM 口号 / 波特率 115200 / 板子供电；确认 platformio.ini "
+            "检查串口名 / 波特率 115200 / 板子供电；确认 platformio.ini "
             "的 monitor_dtr=0 / monitor_rts=0 未被改回。" if not ok else "")
         peers = re.search(r"peers:\s*(\d+)", buf)
         add("dual-central", "ok" if (peers and int(peers.group(1)) >= 2) else "warn",
@@ -244,8 +270,7 @@ def check_ble() -> None:
     except TypeError:                       # older bleak has no return_adv
         found = asyncio.run(BleakScanner.discover(timeout=8.0))
     except Exception as e:
-        add("ble-advertising", "warn", f"{type(e).__name__}: {e}",
-            "Windows 需开启蓝牙；若被系统当鼠标接管，先在蓝牙设置「忘记此设备」。")
+        add("ble-advertising", "warn", f"{type(e).__name__}: {e}", ble_hint())
         return
     pairs = found.items() if isinstance(found, dict) else ((d, None) for d in found)
     hits = []
@@ -256,15 +281,18 @@ def check_ble() -> None:
                      (getattr(adv, "service_uuids", None) or [])]
             hits.append({"address": getattr(dev, "address", ""),
                          "name": name, "uuids": uuids[:8]})
+    hint = ""
+    if not hits:
+        hint = ("扫描不到板子：确认已供电、未被系统 HOGP 接管为鼠标，"
+                "必要时在手机蓝牙设置重新连接。" + " " + ble_hint())
     add("ble-advertising", "ok" if hits else "warn",
-        json.dumps(hits, ensure_ascii=False)[:260],
-        "扫描不到板子：确认已供电、未在 Windows 蓝牙里被 HOGP 接管，"
-        "必要时在手机蓝牙设置重新连接。" if not hits else "")
+        json.dumps(hits, ensure_ascii=False)[:260], hint)
 
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--serial", default="", help="CP210x port, e.g. COM7 (opt-in)")
+    ap.add_argument("--serial", default="",
+                    help=f"CP210x port, e.g. {serial_examples()} (opt-in)")
     ap.add_argument("--ble", action="store_true", help="scan BLE advertising (opt-in)")
     ap.add_argument("--offline", action="store_true",
                     help="CI self-test: local checks only, never fails")
@@ -289,7 +317,8 @@ def main() -> int:
         if a.serial:
             check_serial(a.serial)
         else:
-            add("serial", "skipped", "pass --serial COM7 to probe the debug port")
+            add("serial", "skipped",
+                f"pass --serial {serial_examples()} to probe the debug port")
             add("dual-central", "skipped", "needs --serial")
         if a.ble:
             check_ble()

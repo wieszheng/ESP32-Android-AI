@@ -4,15 +4,16 @@
 `host/` is pure Python, but low-latency frames and Chinese input need three
 binaries that are deliberately NOT committed (see .gitignore):
 
-  * adb                      tools/platform-tools/adb.exe
+  * adb                      tools/platform-tools/adb[.exe] (platform-specific)
   * scrcpy-server-v3.3.1     tools/scrcpy/scrcpy-server-v3.3.1
-  * ffmpeg (static build)    tools/ffmpeg/ffmpeg.exe
+  * ffmpeg (static build)    tools/ffmpeg/ffmpeg[.exe]
 
 Default `--check` is OFFLINE and read-only: it reports what exists, validates
 `adb version` / `ffmpeg -version`, and gives Chinese fix-up hints. `--download`
 is the only mode that touches the network, and even then it downloads only
 platform-tools + the 90 KB scrcpy server; ffmpeg is a ~100 MB static build with
-build/licence choices, so we print the URL instead (or accept --ffmpeg-url).
+build/licence choices, so we print a platform-specific hint instead (or accept
+`--ffmpeg-url`).
 
     python scripts/setup-tools.py --check
     python scripts/setup-tools.py --check --json
@@ -50,10 +51,32 @@ PLATFORM_TOOLS_URL = {
 SCRCPY_SERVER_URL = (
     "https://github.com/Genymobile/scrcpy/releases/download/"
     f"v{C.SCRCPY_VERSION}/scrcpy-server-v{C.SCRCPY_VERSION}")
-FFMPEG_HINT = (
-    "下载 Windows 静态单文件构建（gyan.dev / ffmpeg-release-essentials.zip）"
-    "或 `pip install imageio-ffmpeg` 后把 exe 复制为 tools/ffmpeg/ffmpeg.exe；"
-    "也可用 ANDROID_AGENT_FFMPEG 指向已有 ffmpeg。")
+def ffmpeg_hint(system: str = "") -> str:
+    """D-1: give an install hint that makes sense on the current host.
+
+    ``system`` is injectable so scripts/d-platform-probe.py can assert all
+    three branches offline without mocking platform.system().
+    """
+    system = system or platform.system()
+    if system == "Darwin":
+        return ("`brew install ffmpeg`（MacPorts: `sudo port install ffmpeg`）；"
+                "也可把静态构建放到 tools/ffmpeg/ffmpeg，或用 "
+                "ANDROID_AGENT_FFMPEG 指向已有 ffmpeg。")
+    if system == "Linux":
+        return ("用发行版包管理器安装 ffmpeg（如 `sudo apt install ffmpeg`）；"
+                "也可把静态构建放到 tools/ffmpeg/ffmpeg，或用 "
+                "ANDROID_AGENT_FFMPEG 指向已有 ffmpeg。")
+    return ("下载 Windows 静态单文件构建（gyan.dev / "
+            "ffmpeg-release-essentials.zip）或 `pip install imageio-ffmpeg` "
+            "后把 exe 复制为 tools/ffmpeg/ffmpeg.exe；也可用 "
+            "ANDROID_AGENT_FFMPEG 指向已有 ffmpeg。")
+
+
+def adb_hint() -> str:
+    """D-1: the DLL hint only applies to Windows."""
+    if platform.system() == "Windows":
+        return "adb.exe 与 AdbWinApi.dll / AdbWinUsbApi.dll 必须同目录。"
+    return "确认 platform-tools 目录完整、adb 有可执行权限（chmod +x）。"
 
 
 @dataclass
@@ -92,10 +115,9 @@ def check_adb() -> Check:
         if r.returncode == 0 and "debug bridge" in line.lower():
             return Check("adb", "ok", f"{exe} | {line}")
         return Check("adb", "invalid", f"rc={r.returncode} {line} {_first_line(r.stderr)}",
-                     "adb.exe 与 AdbWinApi.dll / AdbWinUsbApi.dll 必须同目录。")
+                     adb_hint())
     except (OSError, subprocess.SubprocessError) as e:
-        return Check("adb", "invalid", f"{type(e).__name__}: {e}",
-                     "确认 tools/platform-tools/ 下的 DLL 与 exe 位数一致。")
+        return Check("adb", "invalid", f"{type(e).__name__}: {e}", adb_hint())
 
 
 def check_scrcpy_server() -> Check:
@@ -118,16 +140,16 @@ def check_ffmpeg() -> Check:
         exe = find_ffmpeg()
     except Exception as e:                       # pragma: no cover - import guard
         return Check("ffmpeg", "invalid", f"find_ffmpeg: {type(e).__name__}: {e}",
-                     FFMPEG_HINT)
+                     ffmpeg_hint())
     if not exe:
-        return Check("ffmpeg", "missing", "find_ffmpeg() returned None", FFMPEG_HINT)
+        return Check("ffmpeg", "missing", "find_ffmpeg() returned None", ffmpeg_hint())
     try:
         line = _first_line(_run(str(exe), "-version").stdout)
         if "ffmpeg version" not in line.lower():
-            return Check("ffmpeg", "invalid", f"{exe} | {line}", FFMPEG_HINT)
+            return Check("ffmpeg", "invalid", f"{exe} | {line}", ffmpeg_hint())
         return Check("ffmpeg", "ok", f"{exe} | {line}")
     except (OSError, subprocess.SubprocessError) as e:
-        return Check("ffmpeg", "invalid", f"{type(e).__name__}: {e}", FFMPEG_HINT)
+        return Check("ffmpeg", "invalid", f"{type(e).__name__}: {e}", ffmpeg_hint())
 
 
 def check_all() -> list[Check]:
@@ -194,9 +216,9 @@ def download(ffmpeg_url: str = "") -> list[Check]:
             _fetch(ffmpeg_url, dest, timeout=300.0)
             out.append(Check("ffmpeg", "ok", f"downloaded to {dest}"))
         except Exception as e:
-            out.append(Check("ffmpeg", "invalid", f"{type(e).__name__}: {e}", FFMPEG_HINT))
+            out.append(Check("ffmpeg", "invalid", f"{type(e).__name__}: {e}", ffmpeg_hint()))
     else:
-        out.append(Check("ffmpeg", "skipped", "no --ffmpeg-url given", FFMPEG_HINT))
+        out.append(Check("ffmpeg", "skipped", "no --ffmpeg-url given", ffmpeg_hint()))
     return out
 
 

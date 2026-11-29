@@ -19,12 +19,16 @@ remedy instead of surfacing an opaque timeout 20 s later.
 
 Everything here is a pure function of a UUID list, so `scripts/e-probe.py`
 can assert all branches offline. No BLE call, no registry access, no writes.
+The classifier itself is OS-agnostic; only the human-readable remedy is
+platform-aware (D-1), because macOS / Linux use CoreBluetooth / BlueZ instead
+of WinRT and need different instructions.
 
     python scripts/e9-hogp-check.py --transport ble    # real-device diagnosis
     python scripts/e9-hogp-check.py --offline          # pure-function demo
 """
 from __future__ import annotations
 
+import sys
 from typing import Iterable
 
 from . import config as C
@@ -58,6 +62,47 @@ REMEDY = [
     "④ 本项目已强制 BluetoothCacheMode.UNCACHED 绕过缓存（治标），"
     "「忘记设备」才是治本；UNCACHED 偶发超时可冷却几秒后重试。",
 ]
+
+
+def platform_remedy(sys_platform: str = "") -> list[str]:
+    """D-1: user-facing HOGP advice adapted to the host OS.
+
+    `diagnose()` deliberately keeps returning the historical Windows REMEDY so
+    every offline assertion and the JSON shape stay byte-identical. Only text
+    that a human actually reads (`format_advice` / error decorators) switches.
+    `sys_platform` is injectable for scripts/d-platform-probe.py.
+    """
+    p = sys_platform or sys.platform
+    if p == "win32":
+        return list(REMEDY)
+    if p == "darwin":
+        return [
+            "macOS 可能把板子接管为系统蓝牙鼠标，GATT 只返回标准 HID 服务：",
+            "① 「系统设置 → 蓝牙」找到 ESP32 Agent，选「忽略此设备」，等重新广播；",
+            "② 「系统设置 → 隐私与安全性 → 蓝牙」给终端 / Python 授权；"
+            "从 Terminal.app 启动脚本（IDE 派生进程可能缺 Info.plist 而崩溃）；",
+            "③ macOS 没有 WinRT 的 UNCACHED 绕过；必要时用独立 USB BLE dongle "
+            "给电脑侧 CLI，内置适配器留给 Android HOGP；",
+            "④ CoreBluetooth 的地址是 UUID 而非 MAC，ANDROID_AGENT_BLE_ADDRESS "
+            "请填 bleak 扫描出的 UUID（macOS 真机双 central 尚未实测）。",
+        ]
+    return [
+        "Linux（BlueZ）可能把板子接管为系统蓝牙鼠标，只返回标准 HID 服务：",
+        "① `bluetoothctl remove <addr>` 移除配对后等板子重新广播；",
+        "② 确认 bleak 的 BlueZ backend 依赖齐全、当前用户有 BLE 权限；",
+        "③ Linux 没有 WinRT 的 UNCACHED 绕过；必要时用独立 USB BLE dongle "
+        "给电脑侧 CLI；",
+        "④ 仍失败请用 scripts/e9-hogp-check.py 导出完整 GATT 列表。",
+    ]
+
+
+def _platform_tail() -> str:
+    if sys.platform == "win32":
+        return ""
+    if sys.platform == "darwin":
+        return ("（macOS：另需给终端蓝牙授权、从 Terminal.app 启动；"
+                "详见 docs/QUICKSTART.md）")
+    return "（Linux：检查 BlueZ / D-Bus 权限；详见 docs/QUICKSTART.md）"
 
 
 def _norm(uuids: Iterable) -> set[str]:
@@ -120,23 +165,24 @@ def format_advice(diag: dict) -> str:
         head += f"missing {diag['missingService']}; "
     if diag.get("missing"):
         head += "missing chars " + ", ".join(diag["missing"]) + "; "
-    return head + " ".join(REMEDY)
+    return head + " ".join(platform_remedy())
 
 
 def decorate_connect_error(exc: BaseException) -> str:
     """Attach the remedy to a connect/get-services failure without hiding it."""
     return (f"{type(exc).__name__}: {exc} | 若反复超时或找不到 "
-            f"...0010/0011/0012/0013：Windows 可能把板子接管为系统蓝牙鼠标，"
-            "请在「设置 → 蓝牙和其他设备」忘记 ESP32 Agent 948C 后等重新广播；"
-            "或改用独立 USB BLE dongle（详见 scripts/e9-hogp-check.py）。")
+            f"...0010/0011/0012/0013：系统可能把板子接管为蓝牙鼠标"
+            "（Windows 上是 BTHPORT 缓存），请在系统蓝牙设置里忘记/忽略 "
+            "ESP32 Agent 948C 后等重新广播；或改用独立 USB BLE dongle"
+            "（详见 scripts/e9-hogp-check.py）。" + _platform_tail())
 
 
 def decorate_scan_error(exc: BaseException) -> str:
-    return (f"{type(exc).__name__}: {exc} | 扫描不到板子时，若 Windows 曾把 "
+    return (f"{type(exc).__name__}: {exc} | 扫描不到板子时，若系统曾把 "
             "ESP32 Agent 配对成蓝牙鼠标，广告里的 local_name 会被缓存为 None；"
             "本项目已用 service UUID 回退匹配。仍找不到请在蓝牙设置里"
-            "「忘记此设备」，等板子重新广播，或用 "
-            "ANDROID_AGENT_BLE_ADDRESS 固定地址。")
+            "「忘记/忽略此设备」，等板子重新广播，或用 "
+            "ANDROID_AGENT_BLE_ADDRESS 固定地址。" + _platform_tail())
 
 
 def inspect_client(client, transport: str = "ble") -> dict:
