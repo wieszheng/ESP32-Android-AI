@@ -156,6 +156,41 @@ MAX_INTENT_STEPS = 100
 MAX_INTENT_REPLAY_STEPS = 30   # how many steps one intent_run may execute
 INTENT_UNIT = 1000             # intent step coordinates are 0-1000 screen units
 LINK_KEEPALIVE_S = 5.0         # idle ping inside the BLE worker
+# --- L1: link jitter (2026-11-29) -------------------------------------------
+# The old watchdog fired `ping` every 5 s unconditionally, concurrently with
+# business commands on the SAME GATT characteristic (BleSession._send has no
+# lock; CryptSession.send() advances a GCM counter). A 3.0 s ping timeout --
+# shorter than COMMAND_TIMEOUT_S -- turned one missed reply into a full worker
+# teardown + 5 s ACL cooldown + >45 s WinRT cold start, while REPLAY=False
+# (P0-8 safety) made every in-flight command fail with "NOT replayed".
+# Fix: serialise all writes, probe only when idle, require N consecutive
+# failures, and half-open retry in-process before declaring the link broken.
+LINK_GUARD_PROBE_S = 5.0        # how often the idle watchdog wakes up
+LINK_GUARD_IDLE_S = 2.0         # ...but only ping after this much true idle
+LINK_GUARD_TIMEOUT_S = 8.0      # align with COMMAND_TIMEOUT_S (was 3.0 s)
+LINK_GUARD_FAILS = 3            # consecutive probe failures before "broken"
+LINK_GUARD_HALFOPEN_S = 0.5     # in-process retry delay before counting a fail
+LINK_GUARD_RETRY_S = 1.5        # delay between failed probe rounds
+
+# --- L2: stable frame + UI hierarchy (2026-11-29) ---------------------------
+# scrcpy is a 30 fps *stream*; the old runtime kept only `_latest` and slept a
+# flat 0.18 s, so screenshots landed on animation frames. A frame is stable
+# only after N consecutive decoded frames differ by less than a grey-scale
+# threshold. `screencap` stays the fallback when no scrcpy frame is available.
+STABLE_FRAME_DIFF = 1.8         # mean abs 8-bit grey delta on a 64px thumbnail
+STABLE_FRAME_COUNT = 3          # consecutive similar frames required
+STABLE_FRAME_TIMEOUT_S = 4.0    # give up and return the newest frame anyway
+STABLE_POLL_S = 0.06
+UI_DUMP_PATH = "/sdcard/aa_ui.xml"   # read-only uiautomator dump target
+UI_DUMP_TIMEOUT_S = 20.0
+FOCUS_TIMEOUT_S = 10.0
+
+# --- L3/L4: DeviceSession + TaskRunner (2026-11-29) -------------------------
+SESSION_RETRY_MAX = 3           # tool_retry() attempts per step
+SESSION_RETRY_BACKOFF_S = 0.8
+ASSERT_FOCUS_POLL_S = 0.25
+TASK_MAX_STEPS = 40
+TASK_MAX_WALL_S = 600.0
 
 # --- P0-2: screenshot -> action observation binding -------------------------
 # An observation (see host/observations.py) expires after 60 s, is superseded

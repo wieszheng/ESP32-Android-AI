@@ -28,10 +28,10 @@ import asyncio
 import json
 import os
 import sys
-from typing import Any
 
 from . import config as C
 from . import session as S
+from .link_guard import LinkGuard
 
 KEEPALIVE_S = float(os.environ.get("ANDROID_AGENT_KEEPALIVE", "5.0"))
 
@@ -46,29 +46,12 @@ def _log(msg: str) -> None:
     sys.stderr.flush()
 
 
-async def _watchdog(sess: Any, stop: asyncio.Event) -> None:
-    """Detect a silent link drop while idle (no command in flight).
-
-    A WinRT disconnect does not always surface as a read error, so a periodic
-    `ping` is the only reliable idle-time liveness probe. It is a no-op on the
-    board and never injects input into the phone.
-    """
-    while not stop.is_set():
-        await asyncio.sleep(KEEPALIVE_S)
-        if getattr(sess, "broken", None):
-            _emit({"event": "broken", "reason": str(sess.broken)})
-            stop.set()
-            return
-        try:
-            await sess.command("ping", timeout=3.0)
-        except Exception as e:
-            _emit({"event": "broken", "reason": f"keepalive: {type(e).__name__}: {e}"})
-            stop.set()
-            return
-        if getattr(sess, "broken", None):
-            _emit({"event": "broken", "reason": str(sess.broken)})
-            stop.set()
-            return
+def _read_utf8_line() -> bytes:
+    """Read one stdio line as UTF-8 BYTES (see daemon._read_utf8_line)."""
+    buf = getattr(sys.stdin, "buffer", None)
+    if buf is not None:
+        return buf.readline()
+    return sys.stdin.readline().encode("utf-8", "replace")
 
 
 async def _amain() -> int:
@@ -86,14 +69,26 @@ async def _amain() -> int:
     _emit({"event": "ready", "ok": True, "transport": transport,
            "status": dict(getattr(sess, "status", {}))})
     stop = asyncio.Event()
-    watchdog = asyncio.create_task(_watchdog(sess, stop))
+
+    async def _on_broken(reason: str) -> None:
+        # Only declared after a TRUE idle window, a half-open in-process retry
+        # and LINK_GUARD_FAILS consecutive failed rounds. A busy link is never
+        # mistaken for a dead one.
+        _emit({"event": "broken", "reason": reason})
+        stop.set()
+
+    # L1: every business command AND the watchdog probe go through the same
+    # LinkGuard lock. No two GATT writes (GCM nonce advances per frame) can
+    # overlap, which was the real cause of the "keepalive ping 无回复" jitter.
+    guard = LinkGuard(sess.command, on_broken=_on_broken)
+    watchdog = asyncio.create_task(guard.run_watchdog(KEEPALIVE_S))
     loop = asyncio.get_running_loop()
     try:
         while not stop.is_set():
-            line = await loop.run_in_executor(None, sys.stdin.readline)
-            if not line:
+            raw = await loop.run_in_executor(None, _read_utf8_line)
+            if not raw:
                 break
-            line = line.strip()
+            line = raw.decode("utf-8", "replace").strip()
             if not line:
                 continue
             try:
@@ -106,7 +101,7 @@ async def _amain() -> int:
             if cid is None or not cmd:
                 continue
             try:
-                reply = await sess.command(cmd, timeout=C.COMMAND_TIMEOUT_S)
+                reply = await guard.command(cmd, C.COMMAND_TIMEOUT_S)
                 # A firmware "err ..." is a *command* failure, NOT a link drop.
                 # Keep it in-band so the parent returns ok=False instead of
                 # tearing down a healthy connection.
@@ -115,12 +110,16 @@ async def _amain() -> int:
             except Exception as e:
                 _emit({"id": cid, "ok": False, "error": f"{type(e).__name__}: {e}",
                        "link_error": True})
-            _emit({"event": "status", "data": dict(getattr(sess, "status", {}))})
+            _emit({"event": "status", "data": {
+                **dict(getattr(sess, "status", {})),
+                "linkGuard": guard.status(),
+            }})
             if getattr(sess, "broken", None):
                 _emit({"event": "broken", "reason": str(sess.broken)})
                 stop.set()
     finally:
         stop.set()
+        guard.stop()
         watchdog.cancel()
         try:
             await sess.close()
