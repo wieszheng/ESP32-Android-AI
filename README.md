@@ -57,7 +57,8 @@ scripts/               P0 真机取证 + P1/E/G/P0/S 组离线守卫与真机 sm
   setup-tools.py       C 组：校验/下载 adb、scrcpy-server、ffmpeg
   doctor.py            C 组：一次性只读体检（含 opt-in 串口 / BLE 探针）
   s-handlers-probe.py  S 组：注册表完整性 + 协议层解耦 + 28 工具全量分发，38/38
-tests/test_probes.py   pytest 适配层：把全部离线 probe 包成 17 个用例
+  d-platform-probe.py  D 组：三平台 adb 解析 / 提示 / 取证脱敏静态守卫，42/42
+tests/test_probes.py   pytest 适配层：把全部离线 probe 包成 18 个用例
 .github/workflows/ci.yml Ubuntu/Windows × Py 3.10/3.12 + macOS × Py 3.12 的 lint + 离线回归
 docs/                  协议、P0 实测报告、清单、标定数据、上游协议原文、Agent 规则
 tools/                 截图证据 p0-captures/、adb、scrcpy-server、ffmpeg（多为 gitignore）
