@@ -261,6 +261,44 @@ async def l3() -> None:
         ck("L3 link drop triggers tool_retry and a fresh observation",
            r2["ok"] and calls["n"] == 2
            and r2["attempts"][0].get("linkRetry") is True, str(r2)[:250])
+
+        # Recovery window must cover a real WinRT cold start: 5 s ACL cooldown
+        # + >45 s cold start. The old COMMAND_TIMEOUT_S*2 = 16 s gave up first.
+        state = {"t": 0.0}
+
+        def fake_clock():
+            return state["t"]
+
+        async def fake_sleep(s):
+            state["t"] += s
+
+        s3 = DeviceSession(None, None, None, None,
+                           lambda: {"connected": state["t"] >= 50.0},
+                           clock=fake_clock, sleep=fake_sleep,
+                           retry_backoff_s=0.8)
+        ok3 = await s3.tool_retry("no reply")
+        ck("L3 recovery window covers a >45 s cold start",
+           ok3 and state["t"] >= 50.0, f"t={state['t']}")
+
+        st2 = {"t": 0.0}
+
+        def clock2():
+            return st2["t"]
+
+        async def sleep2(s):
+            st2["t"] += s
+
+        s4 = DeviceSession(None, None, None, None,
+                           lambda: {"connected": False},
+                           clock=clock2, sleep=sleep2, retry_backoff_s=0.8)
+        ok4 = await s4.tool_retry("no reply")
+        ck("L3 never-recovered link gives up within the bounded window",
+           not ok4 and C.SESSION_RECOVERY_TIMEOUT_S <= st2["t"]
+           <= C.SESSION_RECOVERY_TIMEOUT_S + 1.0, f"t={st2['t']}")
+        src = (ROOT / "host" / "device_session.py").read_text(encoding="utf-8")
+        ck("L3 tool_retry no longer uses the 16 s timeout",
+           "SESSION_RECOVERY_TIMEOUT_S" in src
+           and "COMMAND_TIMEOUT_S * 2" not in src)
     finally:
         await rt.close()
 

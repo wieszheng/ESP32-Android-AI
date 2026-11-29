@@ -188,6 +188,11 @@ FOCUS_TIMEOUT_S = 10.0
 # --- L3/L4: DeviceSession + TaskRunner (2026-11-29) -------------------------
 SESSION_RETRY_MAX = 3           # tool_retry() attempts per step
 SESSION_RETRY_BACKOFF_S = 0.8
+# A real link recovery tears down the worker, waits LINK_RELEASE_S (5 s) for
+# the ACL to release, then cold-starts a fresh WinRT process (>45 s) before
+# link_status reports connected again. COMMAND_TIMEOUT_S*2 (16 s) expired
+# long before that, so the automatic retry never fired on hardware.
+SESSION_RECOVERY_TIMEOUT_S = 90.0
 ASSERT_FOCUS_POLL_S = 0.25
 TASK_MAX_STEPS = 40
 TASK_MAX_WALL_S = 600.0

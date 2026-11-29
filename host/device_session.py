@@ -193,7 +193,7 @@ class DeviceSession:
         command was executed (REPLAY=False). The caller re-observes and re-
         dispatches from scratch, which is safe for idempotent navigation.
         """
-        deadline = self._clock() + C.COMMAND_TIMEOUT_S * 2
+        deadline = self._clock() + C.SESSION_RECOVERY_TIMEOUT_S
         while self._clock() < deadline:
             st = self._link_status()
             if st.get("connected", False):
