@@ -45,6 +45,26 @@ Version numbers track `host/config.py::SERVER_VERSION` / `pyproject.toml`.
 
 ### Fixed
 
+- **On-demand screenshot no longer stalls forever on a slow adb link
+  (2026-11-29)**. `ScreenSource._sample_stable()` needs
+  `STABLE_FRAME_COUNT=3` consecutive frames before `is_stable()` can decide
+  anything, but its wall-clock `STABLE_FRAME_TIMEOUT_S=4.0` fired after only
+  2 frames on wireless adb (~3.7-7.5 s per `screencap`), returning
+  `stable=false / unsettled-on-timeout / frameSamples=2` from an UNDECIDABLE
+  state on EVERY screenshot -- combined with `initialize.instructions`'s
+  "do not act when stable=false", the external Agent could never act.
+  Measured on real hardware: before `{"stable": false, "frameSamples": 2,
+  "settledSeconds": 7.464}`; after `{"stable": true,
+  "stabilityReason": "stable", "meanFrameDelta": 0.182,
+  "frameSamples": 3, "settledSeconds": 22.622}`. The soft timeout is now
+  enforced only after `count` samples exist; `FRAME_CAPTURE_MAX_SAMPLES=12`
+  remains the hard ceiling. Guards: `l1l4-probe.py` 53 -> 56 (fake slow
+  clock + fake frame source, plus a static no-regression assertion),
+  `mcp-client-smoke.py` 29 -> 30 offline and 28 -> 29 live-loop (both assert
+  `frameSamples >= STABLE_FRAME_COUNT`). Full regression: ruff clean,
+  pytest 22/22 normal + cp1252, all 18 offline probes green.
+  No firmware change, no 28-tool contract change, adb still read-only.
+
 - **"Waiting for cooldown while using it" and "MCP connected but board
   permanently offline" (2026-11-29)**. `ResilientSession.command()` used to
   `await` the whole reconnect loop inside a tool call, so the 5 s WinRT ACL

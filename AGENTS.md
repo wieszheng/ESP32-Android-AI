@@ -63,8 +63,8 @@ python scripts/p0-observation-probe.py           # 38/38
 python scripts/p0-status-probe.py                # 40/40
 python scripts/s-handlers-probe.py               # 38/38
 python scripts/d-platform-probe.py               # 44/44（三平台路径 / 提示 / ffmpeg 非必需）
-python scripts/l1l4-probe.py                     # 53/53（L2 on-demand 稳态采样守卫）
-python scripts/mcp-client-smoke.py               # 29/29（真·MCP client stdio 握手 + instructions + 稳态证据）
+python scripts/l1l4-probe.py                     # 56/56（L2 on-demand 稳态采样 + 慢 adb 最小样本守卫）
+python scripts/mcp-client-smoke.py               # 30/30（真·MCP client stdio 握手 + instructions + 稳态证据）
 python scripts/mcp-degraded-probe.py             # 25/25（离线存活 + 永久恢复 + diagnosis + instructions 守卫）
 python scripts/e9-hogp-check.py --offline        # 11/11
 python scripts/g-stroke-smoke.py --transport mock # 25/25
@@ -153,6 +153,12 @@ Windows runner 的 cp1252 是**故意保留**的 hostile-locale 回归环境，�
   主动抓一小串帧（上限 `FRAME_CAPTURE_MAX_SAMPLES=12`），转 64px 灰度指纹，
   连续 `STABLE_FRAME_COUNT=3` 帧差 < `STABLE_FRAME_DIFF=1.8` 才算稳态；
   超时/采样上限则照样返回最新帧但带 `stable=false` + `STALE` 警告。
+  **`STABLE_FRAME_TIMEOUT_S=4.0` 是软超时，只在已采够 `count` 帧后才生效**：
+  慢速无线 adb 单帧可达 ~3.7–7.5 s，旧逻辑在 2 帧（< 3）就超时返回，
+  那是「不可判定」却被标成 STALE，外部 Agent 永远不敢动作；真机
+  `--live-loop` 实测修复前 `frameSamples=2 / settledSeconds=7.464 /
+  stable=false`，修复后 `frameSamples=3 / stable=true / meanDelta=0.182`。
+  `FRAME_CAPTURE_MAX_SAMPLES` 必须 ≥ `STABLE_FRAME_COUNT`（硬上限兜底）。
   抓帧走 `asyncio.to_thread`，绝不阻塞 MCP stdio 事件循环（否则截图期间
   连 `link_status` / 后台恢复都答不了）。`capture_stable().as_dict()` 暴露
   `stable/stabilityReason/meanFrameDelta/frameSamples/settledSeconds/
@@ -391,7 +397,9 @@ Windows runner 的 cp1252 是**故意保留**的 hostile-locale 回归环境，�
 ## 14. 仍待做
 
 - 板子脱离 Windows HOGP takeover 后补跑 `mcp-client-smoke.py --live-loop`
-  全绿（本轮硬件部分受 OS 蓝牙缓存阻塞，非接入缺陷）；再补跑 `e6` /
+  全绿（本轮 **26/29**，3 个 FAIL 全是 `no 'ESP32 Agent XXXX' in range`
+  / `link down`，属 OS 蓝牙缓存 + 板子不在广播范围，非接入缺陷；取帧 /
+  稳态 / 握手 / instructions 部分已全部 PASS）。再补跑 `e6` /
   `g-stroke` 真机 smoke；E7 的 `--screen-cycle` / `--dual-drop` 人工配合段；
   P0-7 完整 verdict。
 - A 级（未拍板）：三个 `Protocol` + `DeviceSession` 统一状态、拆 `Actions`、

@@ -45,8 +45,12 @@
 >   `screencap`（真机）/`mock`（离线），不再有 `scrcpy` 帧。新增稳态证据字段
 >   `stable` / `stabilityReason` / `meanFrameDelta` / `frameSamples` /
 >   `settledSeconds` / `captureMode`（=`on-demand-stable-screencap`）；
->   `stable=false` 时附 `warning` (`STALE:`)。抓帧走 `asyncio.to_thread`，
->   不阻塞 stdio 事件循环。`video_status` 是历史工具名，现报
+>   `stable=false` 时附 `warning` (`STALE:`)。**软超时只在采够
+>   `STABLE_FRAME_COUNT=3` 帧后才生效**（慢速无线 adb 单帧可达数秒，
+>   旧逻辑 2 帧就超时会把「不可判定」误报成 STALE，外部 Agent 永远
+>   不敢动作）；`FRAME_CAPTURE_MAX_SAMPLES=12` 是硬上限兜底。
+>   抓帧走 `asyncio.to_thread`，不阻塞 stdio 事件循环。
+>   `video_status` 是历史工具名，现报
 >   `mode/captureMode/video=false/ffmpeg=None/clipboardWrites/ready`。
 > - **`initialize` 返回 `instructions`**：把 observe→act→confirm loop 写进
 >   协议本身；`stable=false` 不动作、离线查 `link_status`。
