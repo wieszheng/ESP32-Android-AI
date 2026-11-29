@@ -9,10 +9,11 @@ Contract: docs/daemon-protocol.md. Agent strategy: docs/agent-rules.md.
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import re
 import sys
-from typing import Any
+from typing import Any, Callable, NamedTuple
 
 from . import config as C
 from . import session as S
@@ -105,41 +106,19 @@ TOOLS: list[dict] = [
      "inputSchema": _schema({"text": T}, ["text"])},
 ]
 
-# P0-2: tools that change the phone state and therefore must be bound to a
-# fresh screenshot in strict mode. `screenshot` / `device_info` are read-only
-# observers; `calibrate` / `wake` do move or wake the device, so they count.
-INPUT_TOOLS = frozenset({
-    "tap", "longpress", "swipe", "type_text", "paste_text", "press_key",
-    "press_button", "scroll", "path", "circle", "wake", "calibrate",
-})
-
 _OBSERVATION_PROP = {
     "observation_id": {
         "type": "string",
         "description": "Bind this action to the observationId returned by the last screenshot. Rejected if it is unknown, expired (>60 s), already consumed by an earlier input, superseded by a newer screenshot, or if the display resolution changed. External Agents should always pass it.",
     }
 }
+# Architecture S-1: HANDLERS (below) is the single source of truth for tool
+# classification. DEVICE_TOOLS / LOCAL_TOOLS / INPUT_TOOLS / ASYNC_LOCAL_TOOLS
+# and the observation_id schema injection are all derived from it, so adding a
+# tool takes exactly two edits (TOOLS + HANDLERS) instead of four or five.
 # `additionalProperties: False` means the optional argument MUST appear in the
-# schema, otherwise a conforming MCP client would strip it. Injecting it here
-# keeps every tool definition in one place.
-for _tool in TOOLS:
-    if _tool["name"] in INPUT_TOOLS:
-        _tool["inputSchema"]["properties"].update(_OBSERVATION_PROP)
-
-# Explicit sets: adding a tool must never silently re-classify another one
-# (the old TOOLS[:11] slice broke as soon as a tool was inserted).
-DEVICE_TOOLS = frozenset({
-    "screenshot", "tap", "longpress", "swipe", "type_text", "paste_text",
-    "press_key", "press_button", "scroll", "path", "circle", "device_info",
-    "calibrate", "wake",
-})
-LOCAL_TOOLS = frozenset({
-    "history_show", "intent_list", "intent_show", "intent_save",
-    "intent_delete", "intent_run", "intent_export", "intent_import",
-    "device_status", "stop", "link_status", "video_status",
-    "memory_recall", "memory_add",
-})
-ASYNC_LOCAL_TOOLS = frozenset({"intent_run", "link_status", "stop"})
+# schema, otherwise a conforming MCP client would strip it. The injection loop
+# runs once HANDLERS is built; scripts/s-handlers-probe.py guards completeness.
 
 # Kept for docs/daemon-protocol.md compatibility: the same Request shape the
 # (now retired) TS layer used to send to the Go daemon.
@@ -193,60 +172,249 @@ def build_request(name: str, args: dict) -> dict:
     return req
 
 
-# --- local tools -------------------------------------------------------------
+# --- tool dispatch registry (architecture S-1) -------------------------------
+#
+# Adding a tool now takes exactly TWO edits: one row in TOOLS (the public MCP
+# schema) and one row in HANDLERS (how to produce its data). Every derived set
+# below, the observation_id schema injection and the MCP content shaping are
+# computed from HANDLERS, so no second list can silently drift out of sync.
+# The public names (DEVICE_TOOLS / LOCAL_TOOLS / INPUT_TOOLS /
+# ASYNC_LOCAL_TOOLS) are consumed by capabilities.build() and the offline
+# probes; they are now computed, never hand-maintained.
 
-def _local_call(name: str, args: dict) -> dict:
-    if name == "history_show":
-        limit = max(1, min(200, int(args.get("limit", 20))))
-        if not C.HISTORY_FILE.exists():
-            return {"history": []}
-        lines = C.HISTORY_FILE.read_text(encoding="utf-8").splitlines()[-limit:]
-        out = []
-        for ln in lines:
-            try:
-                out.append(json.loads(ln))
-            except Exception:
-                out.append({"raw": ln})
-        return {"history": out}
-    if name.startswith("intent_"):
-        if name == "intent_list":
-            return {"intents": IT.list_names()}
-        if name == "intent_show":
-            return IT.show(args.get("name", ""))
-        if name == "intent_save":
-            return {"saved": True, "intent": IT.save(
-                args.get("name", ""), args.get("steps", []),
-                args.get("prompt", ""), args.get("hints"),
-                bool(args.get("overwrite", False)))}
-        if name == "intent_delete":
-            return {"deleted": True, **IT.delete(args.get("name", ""))}
-        if name == "intent_export":
-            return {"format": "json", "data": IT.export_all()}
-        if name == "intent_import":
-            return {"imported": True, **IT.import_data(
-                args.get("data", ""), bool(args.get("overwrite", False)))}
-        raise S.CommandError(f"unknown intent tool {name!r}")
-    if name == "memory_recall":
-        q = str(args.get("query", "")).strip().lower()
-        if not C.MEMORY_FILE.exists():
-            return {"query": q, "hits": []}
-        lines = [l.strip() for l in C.MEMORY_FILE.read_text(
-            encoding="utf-8").splitlines() if l.strip()]
-        words = [w for w in re.split(r"\W+", q) if w]
-        hits = [l for l in lines if not words or any(w in l.lower() for w in words)]
-        return {"query": q, "hits": hits}
-    if name == "memory_add":
-        text = " ".join(str(args.get("text", "")).split())
-        if not text:
-            raise S.CommandError("memory_add: empty text")
-        low = text.lower()
-        if any(w in low for w in ("password", "passwd", "otp", "one-time code",
-                                  "验证码", "密码", "令牌", "token")):
-            raise S.CommandError("memory_add refuses secrets / one-time codes")
-        with open(C.MEMORY_FILE, "a", encoding="utf-8") as f:
-            f.write(text + "\n")
-        return {"added": True, "text": text}
-    raise S.CommandError(f"unknown local tool {name!r}")
+class ToolHandler(NamedTuple):
+    fn: Callable[..., Any]        # (rt, args) -> data dict, or an awaitable of one
+    kind: str = "local"           # "device" -> recorded in the device history
+    binds: bool = False           # requires a fresh observation before HID reports
+    content: str = "text"         # "image" -> MCP text + image content parts
+
+
+def _reg(fn: Callable[..., Any], *, kind: str = "local", binds: bool = False,
+         content: str = "text") -> ToolHandler:
+    return ToolHandler(fn, kind, binds, content)
+
+
+# --- device handlers (14) ----------------------------------------------------
+
+async def _h_screenshot(rt: Runtime, args: dict) -> dict:
+    data = await rt.actions.screenshot(args.get("wait", True))
+    obs = rt.observations.issue(
+        data["width"], data["height"], data.get("source", "screencap"))
+    data.update({"observationId": obs.id, "frameTime": obs.frame_time,
+                 "observationTtlSeconds": rt.observations.ttl_s,
+                 "observationStrict": rt.observations.strict})
+    return data
+
+
+async def _h_tap(rt: Runtime, args: dict) -> dict:
+    return await rt.actions.tap(args["x"], args["y"],
+                                args.get("count", 1), args.get("aim", False))
+
+
+async def _h_longpress(rt: Runtime, args: dict) -> dict:
+    return await rt.actions.longpress(args["x"], args["y"], args.get("ms", 1500))
+
+
+async def _h_swipe(rt: Runtime, args: dict) -> dict:
+    return await rt.actions.swipe(args["x1"], args["y1"], args["x2"], args["y2"])
+
+
+async def _h_type_text(rt: Runtime, args: dict) -> dict:
+    return await rt.actions.type_text(args["text"])
+
+
+async def _h_paste_text(rt: Runtime, args: dict) -> dict:
+    return await rt.actions.paste_text(args["text"])
+
+
+async def _h_press_key(rt: Runtime, args: dict) -> dict:
+    return await rt.actions.press_key(args["key"])
+
+
+async def _h_press_button(rt: Runtime, args: dict) -> dict:
+    return await rt.actions.press_button(args["button"])
+
+
+async def _h_scroll(rt: Runtime, args: dict) -> dict:
+    return await rt.actions.scroll(args["x"], args["y"], args["amount"],
+                                   args.get("pan", 0))
+
+
+async def _h_path(rt: Runtime, args: dict) -> dict:
+    return await rt.actions.path(args["points"],
+                                 args.get("step", C.DEFAULT_SPEED))
+
+
+async def _h_circle(rt: Runtime, args: dict) -> dict:
+    return await rt.actions.circle(args["x"], args["y"], args["r"],
+                                   args.get("segments"),
+                                   args.get("step", C.DEFAULT_SPEED))
+
+
+async def _h_device_info(rt: Runtime, args: dict) -> dict:
+    return await rt.actions.device_info()
+
+
+async def _h_calibrate(rt: Runtime, args: dict) -> dict:
+    return await rt.actions.calibrate()
+
+
+async def _h_wake(rt: Runtime, args: dict) -> dict:
+    return await rt.actions.wake()
+
+
+# --- local handlers (14) -----------------------------------------------------
+
+def _h_history_show(rt: Runtime, args: dict) -> dict:
+    limit = max(1, min(200, int(args.get("limit", 20))))
+    if not C.HISTORY_FILE.exists():
+        return {"history": []}
+    lines = C.HISTORY_FILE.read_text(encoding="utf-8").splitlines()[-limit:]
+    out = []
+    for ln in lines:
+        try:
+            out.append(json.loads(ln))
+        except Exception:
+            out.append({"raw": ln})
+    return {"history": out}
+
+
+def _h_intent_list(rt: Runtime, args: dict) -> dict:
+    return {"intents": IT.list_names()}
+
+
+def _h_intent_show(rt: Runtime, args: dict) -> dict:
+    return IT.show(args.get("name", ""))
+
+
+def _h_intent_save(rt: Runtime, args: dict) -> dict:
+    return {"saved": True, "intent": IT.save(
+        args.get("name", ""), args.get("steps", []),
+        args.get("prompt", ""), args.get("hints"),
+        bool(args.get("overwrite", False)))}
+
+
+def _h_intent_delete(rt: Runtime, args: dict) -> dict:
+    return {"deleted": True, **IT.delete(args.get("name", ""))}
+
+
+async def _h_intent_run(rt: Runtime, args: dict) -> dict:
+    return await rt._intent_run(args)
+
+
+def _h_intent_export(rt: Runtime, args: dict) -> dict:
+    return {"format": "json", "data": IT.export_all()}
+
+
+def _h_intent_import(rt: Runtime, args: dict) -> dict:
+    return {"imported": True, **IT.import_data(
+        args.get("data", ""), bool(args.get("overwrite", False)))}
+
+
+def _h_device_status(rt: Runtime, args: dict) -> dict:
+    return rt._device_status()
+
+
+async def _h_stop(rt: Runtime, args: dict) -> dict:
+    return await rt._stop(args)
+
+
+async def _h_link_status(rt: Runtime, args: dict) -> dict:
+    # Kept a coroutine so the derived ASYNC_LOCAL_TOOLS set stays identical to
+    # the historical explicit one ({intent_run, link_status, stop}).
+    return rt._link_status()
+
+
+def _h_video_status(rt: Runtime, args: dict) -> dict:
+    return rt._video_status()
+
+
+def _h_memory_recall(rt: Runtime, args: dict) -> dict:
+    q = str(args.get("query", "")).strip().lower()
+    if not C.MEMORY_FILE.exists():
+        return {"query": q, "hits": []}
+    lines = [l.strip() for l in C.MEMORY_FILE.read_text(
+        encoding="utf-8").splitlines() if l.strip()]
+    words = [w for w in re.split(r"\W+", q) if w]
+    hits = [l for l in lines if not words or any(w in l.lower() for w in words)]
+    return {"query": q, "hits": hits}
+
+
+def _h_memory_add(rt: Runtime, args: dict) -> dict:
+    text = " ".join(str(args.get("text", "")).split())
+    if not text:
+        raise S.CommandError("memory_add: empty text")
+    low = text.lower()
+    if any(w in low for w in ("password", "passwd", "otp", "one-time code",
+                              "验证码", "密码", "令牌", "token")):
+        raise S.CommandError("memory_add refuses secrets / one-time codes")
+    with open(C.MEMORY_FILE, "a", encoding="utf-8") as f:
+        f.write(text + "\n")
+    return {"added": True, "text": text}
+
+
+HANDLERS: dict[str, ToolHandler] = {
+    # device (14) -- every one is recorded in the device history
+    "screenshot": _reg(_h_screenshot, kind="device", content="image"),
+    "tap": _reg(_h_tap, kind="device", binds=True),
+    "longpress": _reg(_h_longpress, kind="device", binds=True),
+    "swipe": _reg(_h_swipe, kind="device", binds=True),
+    "type_text": _reg(_h_type_text, kind="device", binds=True),
+    "paste_text": _reg(_h_paste_text, kind="device", binds=True),
+    "press_key": _reg(_h_press_key, kind="device", binds=True),
+    "press_button": _reg(_h_press_button, kind="device", binds=True),
+    "scroll": _reg(_h_scroll, kind="device", binds=True),
+    "path": _reg(_h_path, kind="device", binds=True),
+    "circle": _reg(_h_circle, kind="device", binds=True),
+    "device_info": _reg(_h_device_info, kind="device"),
+    "calibrate": _reg(_h_calibrate, kind="device", binds=True),
+    "wake": _reg(_h_wake, kind="device", binds=True),
+    # local (14) -- pure Python, never recorded in the device history
+    "history_show": _reg(_h_history_show),
+    "intent_list": _reg(_h_intent_list),
+    "intent_show": _reg(_h_intent_show),
+    "intent_save": _reg(_h_intent_save),
+    "intent_delete": _reg(_h_intent_delete),
+    "intent_run": _reg(_h_intent_run),
+    "intent_export": _reg(_h_intent_export),
+    "intent_import": _reg(_h_intent_import),
+    "device_status": _reg(_h_device_status),
+    "stop": _reg(_h_stop),
+    "link_status": _reg(_h_link_status),
+    "video_status": _reg(_h_video_status),
+    "memory_recall": _reg(_h_memory_recall),
+    "memory_add": _reg(_h_memory_add),
+}
+
+# Derived classification -- no hand-maintained duplicate lists any more.
+DEVICE_TOOLS = frozenset(n for n, h in HANDLERS.items() if h.kind == "device")
+LOCAL_TOOLS = frozenset(n for n, h in HANDLERS.items() if h.kind == "local")
+INPUT_TOOLS = frozenset(n for n, h in HANDLERS.items() if h.binds)
+ASYNC_LOCAL_TOOLS = frozenset(
+    n for n, h in HANDLERS.items()
+    if h.kind == "local" and inspect.iscoroutinefunction(h.fn))
+
+# `additionalProperties: False` means the optional argument MUST appear in the
+# schema, otherwise a conforming MCP client would strip it. Inject it once the
+# registry (and therefore INPUT_TOOLS) exists.
+for _tool in TOOLS:
+    if _tool["name"] in INPUT_TOOLS:
+        _tool["inputSchema"]["properties"].update(_OBSERVATION_PROP)
+
+
+def format_tool_content(data: dict, *, image: bool = False) -> list[dict]:
+    """Shape a tools/call result into MCP content parts (architecture S-2).
+
+    The protocol layer knows nothing about individual tool names: the registry
+    flags image-bearing results with ``ToolHandler.content == "image"``. A new
+    image tool therefore needs no edit in MCPServer.
+    """
+    if image:
+        meta = {k: v for k, v in data.items() if k != "data"}
+        return [{"type": "text", "text": json.dumps(meta, ensure_ascii=False)},
+                {"type": "image", "data": data["data"],
+                 "mimeType": "image/png"}]
+    return [{"type": "text", "text": json.dumps(data, ensure_ascii=False)}]
 
 
 class Runtime:
@@ -287,81 +455,38 @@ class Runtime:
                 _log(f"calibration check skipped: {type(e).__name__}: {e}")
 
     async def call(self, name: str, args: dict, *, internal: bool = False) -> dict:
-        """Dispatch one MCP tool.
+        """Dispatch one MCP tool through the HANDLERS registry (architecture S-1).
 
         `internal=True` is used by `intent_run` replay: a saved recipe is an
         explicit batch, not a blind action on a stale frame, so it does not
         have to carry an observation_id (the caller already reviewed it).
         """
         args = args or {}
-        if name == "link_status":
-            return {"status": "ok", "data": self._link_status()}
-        if name == "video_status":
-            return {"status": "ok", "data": self._video_status()}
-        if name == "intent_run":
-            return {"status": "ok", "data": await self._intent_run(args)}
-        if name == "device_status":
-            return {"status": "ok", "data": self._device_status()}
-        if name == "stop":
-            return {"status": "ok", "data": await self._stop(args)}
-        if name not in DEVICE_TOOLS:
-            return {"status": "ok", "data": _local_call(name, args)}
-        assert self.actions is not None
-        a = self.actions
+        handler = HANDLERS.get(name)
+        if handler is None:
+            raise S.CommandError(f"unknown tool {name!r}")
+        if handler.kind == "device":
+            assert self.actions is not None
         # P0-2: validate the binding BEFORE any HID report can leave the host.
         # A failed action does not consume the observation (the except path
         # skips the consume below), so the agent may retry the same frame.
         obs_id = args.get("observation_id")
-        binding = name in INPUT_TOOLS and not internal
+        binding = handler.binds and not internal
         if binding:
             wh = self._current_resolution()
             self.observations.validate(obs_id, *(wh or (None, None)))
         try:
-            if name == "screenshot":
-                data = await a.screenshot(args.get("wait", True))
-                obs = self.observations.issue(
-                    data["width"], data["height"], data.get("source", "screencap"))
-                data.update({"observationId": obs.id, "frameTime": obs.frame_time,
-                             "observationTtlSeconds": self.observations.ttl_s,
-                             "observationStrict": self.observations.strict})
-            elif name == "tap":
-                data = await a.tap(args["x"], args["y"], args.get("count", 1), args.get("aim", False))
-            elif name == "longpress":
-                data = await a.longpress(args["x"], args["y"], args.get("ms", 1500))
-            elif name == "swipe":
-                data = await a.swipe(args["x1"], args["y1"], args["x2"], args["y2"])
-            elif name == "type_text":
-                data = await a.type_text(args["text"])
-            elif name == "paste_text":
-                data = await a.paste_text(args["text"])
-            elif name == "press_key":
-                data = await a.press_key(args["key"])
-            elif name == "press_button":
-                data = await a.press_button(args["button"])
-            elif name == "scroll":
-                data = await a.scroll(args["x"], args["y"], args["amount"],
-                                      args.get("pan", 0))
-            elif name == "path":
-                data = await a.path(args["points"],
-                                    args.get("step", C.DEFAULT_SPEED))
-            elif name == "circle":
-                data = await a.circle(args["x"], args["y"], args["r"],
-                                      args.get("segments"),
-                                      args.get("step", C.DEFAULT_SPEED))
-            elif name == "device_info":
-                data = await a.device_info()
-            elif name == "calibrate":
-                data = await a.calibrate()
-            elif name == "wake":
-                data = await a.wake()
-            else:
-                raise S.CommandError(f"unhandled tool {name!r}")
+            out = handler.fn(self, args)
+            data = await out if inspect.isawaitable(out) else out
         except KeyError as e:
             raise S.CommandError(f"{name}: missing argument {e}")
         resp = {"status": "ok", "data": data}
         if binding:
             self.observations.consume(obs_id, f"{name} applied")
-        self._record(build_request(name, args), resp)
+        # Only device tools are recorded in history; local tools are pure
+        # config reads/writes and never were in the history file.
+        if handler.kind == "device":
+            self._record(build_request(name, args), resp)
         return resp
 
     def _current_resolution(self) -> tuple[int, int] | None:
@@ -553,15 +678,13 @@ class MCPServer:
                 resp = await self.rt.call(name, args)
                 if resp.get("status") != "ok":
                     raise S.CommandError(resp.get("error", "unknown error"))
-                data = resp["data"]
-                if name == "screenshot":
-                    meta = {k: v for k, v in data.items() if k != "data"}
-                    content = [{"type": "text", "text": json.dumps(meta, ensure_ascii=False)},
-                               {"type": "image", "data": data["data"],
-                                "mimeType": "image/png"}]
-                else:
-                    content = [{"type": "text",
-                                "text": json.dumps(data, ensure_ascii=False)}]
+                # S-2: content shaping lives in format_tool_content(); the MCP
+                # protocol layer no longer knows that "screenshot" carries an
+                # image. The registry supplies the capability flag instead.
+                handler = HANDLERS.get(name)
+                content = format_tool_content(
+                    resp["data"],
+                    image=bool(handler and handler.content == "image"))
                 return {"jsonrpc": "2.0", "id": mid, "result": {"content": content}}
             except Exception as e:
                 return {"jsonrpc": "2.0", "id": mid, "result": {

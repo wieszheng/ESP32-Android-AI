@@ -34,6 +34,7 @@ JOBS: list[tuple[str, tuple[str, ...]]] = [
     ("g-stroke-mock", ("scripts/g-stroke-smoke.py", "--transport", "mock")),
     ("p0-observation", ("scripts/p0-observation-probe.py",)),
     ("p0-status", ("scripts/p0-status-probe.py",)),
+    ("s-handlers", ("scripts/s-handlers-probe.py",)),
     ("cli-vectors", ("-m", "host.cli_client", "--vectors",
                      "docs/upstream-cli-vectors.json")),
     ("setup-tools", ("scripts/setup-tools.py", "--offline", "--json")),
