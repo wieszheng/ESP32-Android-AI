@@ -10,6 +10,16 @@ Version numbers track `host/config.py::SERVER_VERSION` / `pyproject.toml`.
 
 ### Added
 
+- **D-0 platform declarations + distribution docs**: `pyproject.toml` gains the
+  macOS classifier; `.github/workflows/ci.yml` adds `macos-latest` x Py 3.12
+  (offline suite only -- real-device BLE dual-central on macOS is still
+  experimental); new `docs/QUICKSTART.md` covers install-from-scratch, the
+  three untracked external binaries, pairing, per-platform serial names and an
+  explicit support matrix.
+- **D-1 platform guard**: `scripts/d-platform-probe.py` (42/42) asserts all
+  four adb-resolution branches, three-platform ffmpeg / adb / serial / BLE
+  hints, the unchanged E9 classifier, the platform declarations and the
+  evidence hygiene; wired into the pytest adapter (17 -> 18).
 - **P0-1 engineering base**: `pyproject.toml` (`requires-python>=3.10`, pinned
   upper bounds, `dev` extra), root `LICENSE` / `NOTICE` (MIT + Henry Yuan
   upstream attribution), `CHANGELOG.md`, first tag `v0.2.0`.
@@ -61,6 +71,26 @@ Version numbers track `host/config.py::SERVER_VERSION` / `pyproject.toml`.
 
 ### Changed
 
+- **D-1 platform-neutral tool paths + platform-aware diagnostics**:
+  - `host/config.py`: `ADB` is resolved by `resolve_adb()` (explicit override >
+    project-local `adb[.exe]` for this OS > `shutil.which("adb")` > the old
+    diagnostic path) instead of a hard-coded `adb.exe`. This was the macOS
+    blocker: `ScrcpySession.start()` and `FrameSource` only check
+    `Path(adb).is_file()`, so a brew / darwin adb left the runtime with no
+    frames at all (including the screencap fallback). Windows behaviour is
+    byte-identical (verified against the existing `adb.exe`).
+  - `scripts/setup-tools.py`: `ffmpeg_hint()` / `adb_hint()` give brew / apt /
+    gyan.dev advice per platform. `host/hogp_guard.py`: `platform_remedy()`
+    gives CoreBluetooth (TCC permission, Terminal.app, UUID addresses) / BlueZ
+    instructions while the pure `diagnose()` classifier and `REMEDY` stay
+    unchanged. `scripts/doctor.py`: serial examples and BLE hints are
+    platform-aware and injectable.
+  - Evidence hygiene: absolute local paths in `docs/p0-6-wake*.json` are now
+    repository-relative (JSON still parses); the private wireless-adb LAN
+    address in `docs/regression-2026-11-28.md` is redacted.
+  - `AGENTS.md` / README / host README / `docs/daemon-protocol.md` updated:
+    support matrix, 18/18 pytest, 42/42 guard, `AGENT_HOME` defaults aligned
+    with `config.agent_home()`.
 - **Architecture S-level (host-side only, zero contract change)**:
   - S-1: `Runtime.call`'s 5 special short-circuits, 14-branch `if/elif` chain
     and the `_local_call` dispatcher are replaced by a single `HANDLERS`

@@ -25,9 +25,13 @@
   adb 外部进程，全是 I/O；换 Go/Rust 不会更快，却要重写 bleak 的 WinRT HACK、
   20/20 加密黄金向量、scrcpy 字节协议和全部 probe。
 - `pyproject.toml` 是依赖 / 工具配置的唯一权威，`requirements.txt` 只是文本
-  镜像，改依赖两处都要动。CI 覆盖 Ubuntu/Windows × Py 3.10/3.12。
+  镜像，改依赖两处都要动。CI 覆盖 Ubuntu/Windows × Py 3.10/3.12 与
+  macOS × Py 3.12（仅离线套件；macOS 真机 BLE 双 central 未实测）。
 - 固件依赖锁在 `firmware/platformio.ini`：`espressif32@^8.0.0`（IDF 5.5 /
   GCC 14.2）+ `h2zero/NimBLE-Arduino@^2.6.0`。升级前读 `docs/PORTING.md` §10。
+- **平台支持级别**：Windows 是唯一完整真机验证平台；macOS / Linux 只保证离线
+  回归通过，取帧需自行装 `adb` / `ffmpeg`，真机 BLE 双 central 标实验性。
+  完整说明见 `docs/QUICKSTART.md`。**不要为了 Mac 换语言或重写 BLE 层**。
 
 ## 3. 用户偏好与开发流程
 
@@ -44,8 +48,8 @@
 
 ```bash
 python -m ruff check .
-python -m pytest -q                              # 17/17
-PYTHONIOENCODING=cp1252 python -m pytest -q      # 17/17，模拟 Windows CI
+python -m pytest -q                              # 18/18
+PYTHONIOENCODING=cp1252 python -m pytest -q      # 18/18，模拟 Windows CI
 python scripts/p1-probe.py                       # 62/62
 python scripts/p1b-probe.py                      # 73/73
 python scripts/p1c-probe.py                      # 56/56
@@ -55,12 +59,15 @@ python scripts/g-probe.py                        # 130/130
 python scripts/p0-observation-probe.py           # 38/38
 python scripts/p0-status-probe.py                # 40/40
 python scripts/s-handlers-probe.py               # 38/38
+python scripts/d-platform-probe.py               # 42/42（三平台路径 / 提示守卫）
 python scripts/e9-hogp-check.py --offline        # 11/11
 python scripts/g-stroke-smoke.py --transport mock # 25/25
 python -m host.cli_client --vectors docs/upstream-cli-vectors.json  # 20/20
 ```
 
-CI 在 `main` push 后自动跑 4 个 job（ubuntu / windows × py3.10 / 3.12）。
+CI 在 `main` push 后自动跑 5 个 job（ubuntu / windows × py3.10 / 3.12 +
+macos × py3.12）。macOS job **只跑离线套件**：没有蓝牙权限、没有下载外部二进制，
+因此真机 BLE 双 central 必须由人在 Mac + 板子上验证，不能靠 CI 宣称支持。
 Windows runner 的 cp1252 是**故意保留**的 hostile-locale 回归环境，不要在 CI
 里设 `PYTHONIOENCODING` 去「修好」它。
 
@@ -68,6 +75,8 @@ Windows runner 的 cp1252 是**故意保留**的 hostile-locale 回归环境，�
 
 - CP210x：`serial.Serial(...)` 打开**前**必须 `dtr=False; rts=False`，否则
   板子复位、BLE 断链。`platformio.ini` 已设 `monitor_dtr=0` / `monitor_rts=0`。
+- 串口名按平台：Windows `COM7`、macOS `/dev/cu.usbserial-*`、Linux
+  `/dev/ttyUSB*`；`doctor.py --serial` 与 `ESP_PORT` / `--port` 都接受这些名字。
 - `unpair` = 全清：`cli_session_forget_all()` + `deleteAllBonds()`，**会清掉
   Android HOGP bond**，手机不再认板、须手动重配。`unpair-cli` = 只清 CLI
   配对、保留 bond。`scripts/p0-7-cli.py` 用 `unpair-cli`，RTS 硬复位后
@@ -98,8 +107,9 @@ Windows runner 的 cp1252 是**故意保留**的 hostile-locale 回归环境，�
 
 - `Link.recv()` 必须返回**完整 DATA 帧**；首字节是 GCM AAD，剥掉会
   `InvalidTag`。上游黄金向量 20/20 在 `docs/upstream-cli-vectors.json`。
-  PAIR 窗口 180 s；密钥落 `%APPDATA%\androidagent`
-  （`client_id.bin` / `pair_key.bin`），**绝不入库**。
+  PAIR 窗口 180 s；密钥落 `AGENT_HOME`（Windows `%APPDATA%\androidagent`、
+  macOS / Linux `$XDG_CONFIG_HOME/androidagent` 或 `~/.config/androidagent`，
+  与 `config.agent_home()` 一致），`client_id.bin` / `pair_key.bin` **绝不入库**。
 - plain 通道曾归因「NimBLE 2.x / WinRT 缓存」是**错的**：真因是
   `PlainSession._send()` 给 GATT 写入加尾部 `\n`，被 P0-9 `command_push()`
   当控制字符静默拒绝。已去掉换行、固件容忍至多一个尾部 CR/LF 并打日志；
@@ -197,7 +207,11 @@ Windows runner 的 cp1252 是**故意保留**的 hostile-locale 回归环境，�
 - 本地 `git config --local user.name=shwezheng` 与 GitHub 账号 `wieszheng`
   拼写不同：历史 commit 不计入贡献图；要修只影响未来 commit（**不要改写历史**）。
 - 密钥 / `client_id.bin` / `pair_key.bin` / `ANDROID_AGENT_HOME` 绝不入库。
-  公开仓库里已有少量历史取证文件含本机路径与内网地址，新增文件不要再引入。
+  D-0 已把 `docs/p0-6-wake*.json` 的本机绝对路径改成仓库相对路径、
+  `docs/regression-2026-11-28.md` 的无线 adb 内网地址脱敏；新增文件不要再引入。
+- **发给别人用**：三个外部二进制（`adb` / `scrcpy-server` / `ffmpeg`）都在
+  `.gitignore` 里，clone 后必须自己装；`setup-tools.py --download` 只自动装前两个，
+  ffmpeg 按平台给提示。完整流程见 `docs/QUICKSTART.md`。
 
 ## 14. 仍待做
 
@@ -206,5 +220,8 @@ Windows runner 的 cp1252 是**故意保留**的 hostile-locale 回归环境，�
 - A 级（未拍板）：三个 `Protocol` + `DeviceSession` 统一状态、拆 `Actions`、
   统一坐标域。B 级（产品决策）：Web 工作台（原生静态 JS + SSE，不引 Node）、
   `TaskRunner`（会改变「脑在外部 Agent」的定位，**默认不做**）。
+- D-2（未拍板）：`setup-tools.py` 是否自动装 ffmpeg（建议只给 `brew install` /
+  包管理器指引，不替用户装系统包）、18 MiB `tools/p0-captures/` 移出主仓、
+  预编译固件 `.bin` + 烧录说明、`docs/platform-support.md`。
 - 工程化可选：`uv.lock` / `requirements.lock`、渐进 `mypy`、ruff 加 `I` / `B`
   规则、真单测 + `pytest-asyncio`。

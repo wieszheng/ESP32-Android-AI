@@ -153,5 +153,20 @@ ck("Windows BLE hint mentions 忘记此设备",
 ck("doctor --serial help is platform-aware",
    "serial_examples()" in src("scripts/doctor.py"))
 
-print(f"{PASSED}/{PASSED + FAILED} D-1 platform assertions passed")
+# --- E. D-0: platform declarations + distribution hygiene ------------------
+_pp = src("pyproject.toml")
+_ci = src(".github/workflows/ci.yml")
+ck("pyproject declares macOS support",
+   "Operating System :: MacOS :: MacOS X" in _pp)
+ck("CI runs the offline suite on macOS", "macos-latest" in _ci)
+ck("QUICKSTART exists for new users",
+   (ROOT / "docs" / "QUICKSTART.md").is_file())
+_json_blobs = "\n".join(
+    p.read_text(encoding="utf-8") for p in (ROOT / "docs").glob("*.json"))
+ck("evidence JSONs contain no absolute local paths",
+   "C:\\\\Users" not in _json_blobs and "shwezheng" not in _json_blobs)
+ck("regression report has no private LAN endpoints",
+   "192.168.1.102" not in src("docs/regression-2026-11-28.md"))
+
+print(f"{PASSED}/{PASSED + FAILED} D-0/D-1 platform assertions passed")
 raise SystemExit(1 if FAILED else 0)

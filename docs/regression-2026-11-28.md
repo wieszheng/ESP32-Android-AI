@@ -16,7 +16,7 @@
 | 静态 | 路径常量（`ROOT` / `DEFAULT_ADB` / `CAPTURE_DIR`） | 全部指向项目根 |
 | 静态 | import 链（flat `cli_client` 与 package `host.cli_client`） | 均 OK |
 | 构建 | `firmware/` 下 PlatformIO 全新编译 | **SUCCESS** 139.48 s，`firmware.bin` 664080 B / `.elf` 13.2 MB |
-| 环境 | adb | `b7b4efb5` → `192.168.1.102:5555` 在线，PHY110，Awake |
+| 环境 | adb | `b7b4efb5` → 无线 adb 端点在线（地址已脱敏），PHY110，Awake |
 | 环境 | COM7 串口 | `ping` / `diag` / `info` / `status` 全部 `ok` |
 | 环境 | BLE 广播 | `ESP32 Agent 948C` 可见，`0x1812` HID + `6e400001-…0000` |
 | 真机 | `scripts/p0-7-cli.py` | **12/12 PASS** |
@@ -443,7 +443,7 @@ C（setup-tools / doctor）与 F（CHANGELOG / tag / 拆小步）仍待后续。
 
 **本轮踩坑**：
 
-1. 无线 adb `192.168.1.102:5555` 变 `offline`，`adb reconnect offline` 后
+1. 无线 adb 端点变 `offline`，`adb reconnect offline` 后
    USB 设备 `b7b4efb5` 上线；真机判据与设备无关，无需改代码。
 2. 首次真机 `scroll` 的 `home` 遇 8 s 超时，返回 `command NOT replayed --
    retry`（冷启动链路抖动；`home` 固件实测仅 ~0.5 s）。给 smoke 加
@@ -495,7 +495,7 @@ scrcpy-server-v3.3.1 90,788 B / ffmpeg 9.0.2）；`doctor.py --offline --json` P
 | `link_status` | `connected=true`、`transport=ble` |
 | `stop`（经加密 CLI） | `stopped=true`、`hidRelease.released=true`（固件 `reset` 回 ok）、`error=null`、`linkConnected=true`；之后 `observation.activeCount=0` |
 | `doctor.py --serial COM7` 只读串口 | `1 info => ok {"fw":"0.1.0","board":"esp32-wroom32e"}`（DTR/RTS 前置低电平铁律） |
-| 手机 adb | **不在线**：`adb devices` 空、`adb connect 192.168.1.102:5555` 被拒（10061），故 e6 / g-stroke 等依赖手机的 smoke 本轮未重跑 |
+| 手机 adb | **不在线**：`adb devices` 空、`adb connect <无线 adb 端点>` 被拒（10061），故 e6 / g-stroke 等依赖手机的 smoke 本轮未重跑 |
 | `e9-hogp-check.py --transport ble` | 扫描到板子 `8C:94:DF:46:00:1A`，但 `get_gatt_services_async` 超时；E9 按设计给出中文「忘记设备 / 独立 dongle」建议。与 P0-7 完整 verdict 未取到是同一 WinRT 瞬时抖动，与纯 host 改动无关 |
 
 ### 仍待做
@@ -544,3 +544,48 @@ local 不写 history / device 写 history、unknown tool 与 missing argument
 E7 人工段、P0-7 verdict、手机在线后的真机 smoke；A 级（`DeviceSession` /
 拆 `Actions` / 统一坐标域）与 B 级（Web 工作台 / `TaskRunner`）属产品决策，
 未拍板不做。
+
+## D 级：跨平台收口与分发准备（2026-11-29，纯 host 侧 + 文档）
+
+不改语言、不动固件、28 工具契约不变。目标是把「发给别人用」的真实门槛补上。
+
+### 改造前基线
+
+`git status` 干净、CI 4/4 全绿；`ruff` 全绿、`pytest -q` **17/17**
+（正常 + cp1252）；probe 计数 `p1 62 · p1b 73 · p1c 56 · p0-89 81 ·
+e 84 · g 130 · p0-obs 38 · p0-status 40 · s-handlers 38 · e9 11 ·
+g-stroke 25 · 向量 20`。
+
+### D-1（运行时）
+
+- `host/config.py::resolve_adb()` 修掉唯一硬阻塞：旧默认把 `adb.exe` 写死到
+  所有平台，macOS / Linux 上 `ScrcpySession.start()` 与 `FrameSource` 的
+  `Path(adb).is_file()` 检查会同时让取帧和 `screencap` 回退失效。解析顺序
+  `ANDROID_AGENT_ADB` → 本平台 `tools/platform-tools/adb[.exe]` → PATH。
+  Windows 实测 `C.ADB` 仍指向原有 `adb.exe` 且 `is_file()=True`。
+- `setup-tools.py` 的 ffmpeg / adb 安装提示、`hogp_guard.py` 的 HOGP 处置、
+  `doctor.py` 的串口与 BLE 提示按 Windows / macOS / Linux 分派；E9 纯分类器
+  `diagnose()` 与 `REMEDY` 一字不变，e-probe 84/84 保持。
+
+### D-0（平台声明 / 分发）
+
+- `pyproject.toml` 加 macOS classifier；CI 用 `matrix.include` 增加
+  `macos-latest` × Py 3.12（只跑离线套件，共 5 个 job）。
+- 新增 `docs/QUICKSTART.md`：从零安装、三个被 `.gitignore` 排除的二进制、
+  配对、平台支持级别、macOS CoreBluetooth 授权 / Terminal.app / UUID 地址。
+- 取证 JSON 的本机绝对路径改仓库相对路径（JSON 仍可解析），回归报告的无线
+  adb 内网地址脱敏；`docs/daemon-protocol.md` 的 `AGENT_HOME` 默认路径与
+  `config.agent_home()` 对齐。
+
+### 离线验收
+
+新增 `scripts/d-platform-probe.py` **42/42**（adb 解析四支、三平台提示、
+E9 分类器不变、pyproject / CI / QUICKSTART 静态断言、取证脱敏）；
+`ruff check .` 全绿、`pytest -q` **18/18**（正常 + cp1252）、全部原 probe
+计数不变。**未连真机、未重新烧录**。
+
+### 仍待做（含 D-2）
+
+E7 人工段、P0-7 verdict、手机在线后的真机 smoke；**macOS 真机 BLE 双 central
+未实测**，对外只标实验性；A/B 级架构属产品决策；D-2（ffmpeg 自动安装、
+18 MiB 截图证据移仓、预编译固件 `.bin` + 烧录说明）待拍板。

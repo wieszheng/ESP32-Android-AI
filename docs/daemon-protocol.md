@@ -224,7 +224,7 @@ MCP `tools/call(screenshot)` 会把它转成 `{type:"image", data, mimeType}` + 
 
 ## 配置文件
 
-`ANDROID_AGENT_HOME`（默认：Windows `%APPDATA%/androidagent`、macOS `~/Library/Application Support/androidagent`、Linux `$XDG_CONFIG_HOME/androidagent`）下：
+`ANDROID_AGENT_HOME`（默认：Windows `%APPDATA%/androidagent`；macOS / Linux `$XDG_CONFIG_HOME/androidagent` 或 `~/.config/androidagent`，与 `host/config.py::agent_home()` 一致）下：
 
 ```
 history.jsonl      # 每次设备工具调用一行

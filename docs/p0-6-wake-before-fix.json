@@ -71,7 +71,7 @@
     "ts": 1795826628.529
   },
   "shot_screen_off": {
-    "path": "C:\\Users\\shwezheng\\WorkBuddy\\2026-11-27-23-23-19\\tools\\p0-captures\\p0-6-wake-screen-off.png",
+    "path": "tools/p0-captures/p0-6-wake-screen-off.png",
     "meanLuma": 7.34
   },
   "control_after_shot": {
@@ -232,7 +232,7 @@
     "ESP32 Agent 948C Mouse"
   ],
   "shot_after": {
-    "path": "C:\\Users\\shwezheng\\WorkBuddy\\2026-11-27-23-23-19\\tools\\p0-captures\\p0-6-wake-after.png",
+    "path": "tools/p0-captures/p0-6-wake-after.png",
     "meanLuma": 0.0
   },
   "state_final": {

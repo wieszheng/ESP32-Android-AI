@@ -12,8 +12,21 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
-        python: ["3.10", "3.12"]
+        # D-0: macOS is validated for the OFFLINE suite only. Real-device BLE
+        # (dual central / HOGP) cannot be exercised on runners and stays
+        # experimental until verified on real hardware. One Python version is
+        # enough there, so the matrix grows by exactly one job.
+        include:
+          - os: ubuntu-latest
+            python: "3.10"
+          - os: ubuntu-latest
+            python: "3.12"
+          - os: windows-latest
+            python: "3.10"
+          - os: windows-latest
+            python: "3.12"
+          - os: macos-latest
+            python: "3.12"
     steps:
       - uses: actions/checkout@v4
 
@@ -29,7 +42,9 @@ jobs:
         run: python -m ruff check .
 
       # No board, no phone, no ADB: every probe below runs against the mock
-      # transport with an isolated ANDROID_AGENT_HOME.
+      # transport with an isolated ANDROID_AGENT_HOME. This is also why the
+      # macOS job needs neither a Bluetooth permission grant nor downloaded
+      # binaries.
       - name: Offline regression suite
         run: python -m pytest -q
 

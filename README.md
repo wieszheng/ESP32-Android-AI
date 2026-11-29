@@ -23,6 +23,7 @@
 ```
 README.md              本文件
 AGENTS.md              仓库工作约定 + 从代码看不出来的踩坑铁律（动手前先读）
+docs/QUICKSTART.md     新机器 / 发给别人用：从零安装、平台支持级别、配对
 pyproject.toml         依赖 / pytest / ruff 的唯一权威配置（requires-python>=3.10）
 requirements.txt       Python 依赖的纯文本镜像
 LICENSE / NOTICE       MIT + 上游 Henry Yuan 署名与第三方组件说明
@@ -57,7 +58,7 @@ scripts/               P0 真机取证 + P1/E/G/P0/S 组离线守卫与真机 sm
   doctor.py            C 组：一次性只读体检（含 opt-in 串口 / BLE 探针）
   s-handlers-probe.py  S 组：注册表完整性 + 协议层解耦 + 28 工具全量分发，38/38
 tests/test_probes.py   pytest 适配层：把全部离线 probe 包成 17 个用例
-.github/workflows/ci.yml Ubuntu/Windows × Py 3.10/3.12 的 lint + 离线回归
+.github/workflows/ci.yml Ubuntu/Windows × Py 3.10/3.12 + macOS × Py 3.12 的 lint + 离线回归
 docs/                  协议、P0 实测报告、清单、标定数据、上游协议原文、Agent 规则
 tools/                 截图证据 p0-captures/、adb、scrcpy-server、ffmpeg（多为 gitignore）
 ```
@@ -77,7 +78,7 @@ python scripts/e9-hogp-check.py --offline                # E9 HOGP 诊断纯函�
 python scripts/p0-observation-probe.py                   # P0-2 observation 契约，38/38
 python scripts/p0-status-probe.py                        # P0-3 device_status / stop，40/40
 python scripts/s-handlers-probe.py                       # S 级注册表 / 协议层解耦守卫，38/38
-python -m pytest -q                                      # 17 项适配：一把跑完全部离线 probe
+python -m pytest -q                                      # 18 项适配：一把跑完全部离线 probe
 python -m ruff check .                                   # 全项目 lint
 python -m host                                           # 启动 MCP server（默认 ble 加密通道）
 
@@ -97,10 +98,12 @@ python scripts/g-stroke-smoke.py --capture /tmp/g       #  附前后截图（指
 
 cd firmware
 python -m platformio run                                  # espressif32 8.0.0 / NimBLE 2.6.0，RAM 12.4% / Flash 50.4%
-python -m platformio run -t upload                        # COM7
+python -m platformio run -t upload                        # Windows COM7；macOS /dev/cu.usbserial-*；Linux /dev/ttyUSB*
 ```
 
 > Windows 两个坑：① CP210x 打开串口**之前**必须设 `s.dtr=False; s.rts=False`，否则板子复位、BLE 断链；② Windows 把 HOGP 设备接管为系统蓝牙鼠标后会只返回缓存的标准服务，先在蓝牙设置里「忘记」该设备，板子重新广播，`bleak` 才能看到 `0011/0012/0013`（**E9 已能自动检测并给出中文处置建议**：`python scripts/e9-hogp-check.py --transport ble`）。详见 `docs/p0-findings.md`。
+>
+> **macOS / Linux**：串口名（`/dev/cu.usbserial-*` / `/dev/ttyUSB*`）、蓝牙权限与 HOGP 处置都不同；CoreBluetooth / BlueZ 没有 WinRT 的 `UNCACHED` 绕过，`doctor.py` 与 `hogp_guard.py` 会按平台给中文建议。完整平台说明见 `docs/QUICKSTART.md`。
 >
 > **测试顺序坑（归因已修正）**：`p0-7-cli.py` 里的 `board.reset()` 只是 RTS 硬复位、物理断链；真正让 Android **不会自动重连**的是紧随其后的 `board.cmd("unpair")` → 固件 `ble_unpair()` = `cli_session_forget_all()` + `NimBLEDevice::deleteAllBonds()`（底层 `ble_store_clear()`），**把 Android 的 HOGP bond 一并清掉**。手机侧配对记录还在但板子不认，所以必须**手动连回**。判据：`adb shell dumpsys input | grep "ESP32 Agent"` 应看到 Mouse + Keyboard。跑 `keys` / `wake` / `calibrate` 前先确认它已恢复。完整回归记录见 `docs/regression-2026-11-28.md`。
 
@@ -110,17 +113,18 @@ python -m platformio run -t upload                        # COM7
 
 ```bash
 python -m pip install -e ".[dev]"          # 运行依赖 + pytest / ruff
-python -m pytest -q                        # 17 项适配：把全部离线 probe 包成 pytest 用例
+python -m pytest -q                        # 18 项适配：把全部离线 probe 包成 pytest 用例
 python -m ruff check .                     # 全项目 lint（E4/E7/E9/F）
 python scripts/setup-tools.py --check      # 校验 adb / scrcpy-server / ffmpeg，默认离线只读
 python scripts/setup-tools.py --download   # 可选：下载 platform-tools + 90 KB scrcpy server
 python scripts/setup-tools.py --offline --json   # CI 自检：缺二进制不判失败
 python scripts/doctor.py                   # 一次性只读体检：adb/HID/bond/分辨率/密钥
 python scripts/doctor.py --serial COM7 --ble    # 追加串口与 BLE 广播（默认不碰串口）
+python scripts/doctor.py --serial /dev/cu.usbserial-0001 --ble   # macOS 串口名（Linux 多为 /dev/ttyUSB*）
 python scripts/doctor.py --offline --json      # CI 本地自检
 ```
 
-`doctor.py` **绝不发 `adb shell input`**（所有输入只经 BLE HID），串口探针遵循 CP210x 铁律（`open()` 前 `dtr=False; rts=False`）。`.github/workflows/ci.yml` 在 Ubuntu/Windows × Py 3.10/3.12 上跑 lint + 全量离线回归；真机 smoke 仍需手工执行（见上节）。
+`doctor.py` **绝不发 `adb shell input`**（所有输入只经 BLE HID），串口探针遵循 CP210x 铁律（`open()` 前 `dtr=False; rts=False`）。`.github/workflows/ci.yml` 在 Ubuntu/Windows × Py 3.10/3.12 与 macOS × Py 3.12 上跑 lint + 全量离线回归；**macOS 只覆盖离线套件**，真机 BLE 双 central 未实测（见 `docs/QUICKSTART.md`）。真机 smoke 仍需手工执行（见上节）。新机器从零上手也看 `docs/QUICKSTART.md`：三个外部二进制（`adb` / `scrcpy-server` / `ffmpeg`）都在 `.gitignore` 里，clone 后要自己装。
 
 ## P0 实测状态（OPPO Find X7 Ultra / PHY110 / ColorOS 16 / Android 16）
 
@@ -160,7 +164,7 @@ python scripts/doctor.py --offline --json      # CI 本地自检
 
 对照 `shenlan-ai/esp32-android-agent` 的差距分析，按性价比先做三步，**都不碰固件、不用重新烧录**：
 
-1. **工程基座**：`pyproject.toml`（`>=3.10`、锁上界、`dev` extra、pytest/ruff 配置、`androidagent` 入口）、`LICENSE` / `NOTICE`（MIT + Henry Yuan 署名）、`CHANGELOG.md`、首个 tag `v0.2.0`、`tests/test_probes.py`（当时 14 项，现 17 项 pytest 适配）、`.github/workflows/ci.yml`（Ubuntu/Windows × Py 3.10/3.12），并补完 C 组 `scripts/setup-tools.py`（校验/下载 adb / scrcpy-server / ffmpeg）与 `scripts/doctor.py`（只读体检，opt-in 串口 / BLE 探针）。
+1. **工程基座**：`pyproject.toml`（`>=3.10`、锁上界、`dev` extra、pytest/ruff 配置、`androidagent` 入口）、`LICENSE` / `NOTICE`（MIT + Henry Yuan 署名）、`CHANGELOG.md`、首个 tag `v0.2.0`、`tests/test_probes.py`（当时 14 项，现 18 项 pytest 适配）、`.github/workflows/ci.yml`（Ubuntu/Windows × Py 3.10/3.12 + macOS × Py 3.12，仅离线），并补完 C 组 `scripts/setup-tools.py`（校验/下载 adb / scrcpy-server / ffmpeg）与 `scripts/doctor.py`（只读体检，opt-in 串口 / BLE 探针）。
 2. **observation 契约**：`screenshot` 返回 `observationId` + 帧时间/TTL/尺寸；12 个输入工具可带 `observation_id`，过期（60 s）/ 已消费 / 被新截图取代 / 分辨率变化 / 未知 id 一律在 HID 报告发出前拒绝；成功输入消费观察，失败不消费。默认宽松兼容旧调用，`ANDROID_AGENT_OBSERVATION_STRICT=1` 开严格模式；`intent_run` 内部回放跳过绑定。见 `docs/daemon-protocol.md`「Observation 契约」。
 3. **能力协商 + 急停**：新增本地工具 `device_status`（协议/版本/transport、link / video / observation 状态、标定与屏幕快照、`capabilities` 白名单与全部预算）与 `stop`（作废全部观察 + 固件 `reset` 释放按住的 HID 键/按钮，只发 RELEASE、不注入输入、链路保持）。`host/capabilities.py` 的允许按键/修饰键与固件 `command.cpp` 同源，由 `p0-status-probe.py` 静态比对。
 
@@ -176,14 +180,24 @@ python scripts/doctor.py --offline --json      # CI 本地自检
 
 `scripts/s-handlers-probe.py`（38/38）静态断言注册表完整性与协议层解耦，并在 mock 下把 28 个工具全部分发一遍；`pytest -q` 16 → **17 项**，正常与 cp1252 两种 locale 均 17/17。
 
-### 全量回归（2026-11-29 S 级后）
+### D 级：跨平台收口与分发准备（2026-11-29，纯 host 侧 + 文档）
+
+面向「把仓库发给别人用」，**不改语言、不动固件、28 工具契约不变**：
+
+1. **D-1 运行时路径收口**：`host/config.py` 的 `ADB` 从写死 `adb.exe` 改为 `resolve_adb()`（显式覆盖 → 本平台 `tools/platform-tools/adb[.exe]` → PATH），修掉 macOS / Linux 上取帧与 `screencap` 回退同时失效的硬阻塞；`setup-tools.py` / `hogp_guard.py` / `doctor.py` 的安装提示、HOGP 处置与串口示例按三平台分派（CoreBluetooth 蓝牙授权与 Terminal.app、BlueZ 权限、UUID 地址）。Windows 行为逐字节不变。
+2. **D-0 平台声明**：`pyproject.toml` 加 macOS classifier，CI 新增 `macos-latest` × Py 3.12（**只跑离线套件**，真机双 central 仍标实验性），新增 `docs/QUICKSTART.md`（从零安装、三个外部二进制、配对、平台支持级别）。
+3. **分发卫生**：取证 JSON 里的本机绝对路径改为仓库相对路径，回归报告里的无线 adb 内网地址脱敏；`docs/daemon-protocol.md` 的 `AGENT_HOME` 默认路径与代码对齐。
+
+离线守卫 `scripts/d-platform-probe.py`（42/42）断言四支 adb 解析、三平台提示、E9 分类器不变与分发卫生；`pytest -q` **18/18**（正常 + cp1252）。
+
+### 全量回归（2026-11-29 D 级后）
 
 | 检查 | 结果 |
 |---|---|
 | `py_compile host/*.py scripts/*.py` | PASS |
-| `python -m pytest -q`（17 项 pytest 适配）/ `python -m ruff check .` | **17/17 · 全绿**（正常与 cp1252 两种 locale） |
+| `python -m pytest -q`（18 项 pytest 适配）/ `python -m ruff check .` | **18/18 · 全绿**（正常与 cp1252 两种 locale） |
 | `p1-probe.py` / `p1b-probe.py` / `p1c-probe.py` / `p0-89-probe.py` | **62/62 · 73/73 · 56/56 · 81/81** |
-| `p0-observation-probe.py` / `p0-status-probe.py` / `s-handlers-probe.py` | **38/38 · 40/40 · 38/38** |
+| `p0-observation-probe.py` / `p0-status-probe.py` / `s-handlers-probe.py` / `d-platform-probe.py` | **38/38 · 40/40 · 38/38 · 42/42** |
 | `setup-tools.py --check` / `doctor.py --offline --json` | 本地自检 PASS（三项外部二进制齐全） |
 | 真机 `ble`：`device_status` / `stop` | **PASS**：28 工具、`connected=true`、`reset` 收到板子回复 `released=true`、链路保持 |
 | `e-probe.py` / `g-probe.py` / `e9-hogp-check.py --offline` | **84/84 · 130/130 · 11/11** |
@@ -207,11 +221,12 @@ python scripts/doctor.py --offline --json      # CI 本地自检
 - **Windows 需保持 `LongPathsEnabled=1`**：8.0.0 的 `framework-arduinoespressif32-esp32-libs` 含 72 条绝对长度 >260 的 `espressif__esp_matter` 头文件路径，2026-11-28 评估后**决定保留 1**（改回 0 会导致编译/头文件访问失败）。
 - **ffmpeg 已固化**：`tools/ffmpeg/ffmpeg.exe` 为静态单文件 ffmpeg 9.0.2（H.264 解码 + MJPEG 编码），不再依赖剪映安装目录。
 - **`unpair` 语义已拆分**：新增 `unpair-cli` 只清 CLI 配对、保留 Android HOGP bond；`scripts/p0-7-cli.py` 改用它，跑完回归 Android 自动重连、无需手动重新配对。原 `unpair` 仍为「清所有 bond + CLI 配对」，保持上游语义。
-- **E 组已完成（2026-11-28 真机验证）**：E6 工具端到端 56/56、E7 断连压力 32/32、E8 标定健康（漂移/过期/换机换分辨率告警，基线存 `%APPDATA%/androidagent/calibration-meta.json`，**不覆盖** `docs/calibration-*`）、E9 HOGP 接管自动检测（真机 GATT 完整、无误报）；离线守卫 `e-probe.py` 84/84。E7 的 `--screen-cycle` / `--dual-drop` 需人工配合熄屏/关蓝牙，脚本与判据已备好。
+- **E 组已完成（2026-11-28 真机验证）**：E6 工具端到端 56/56、E7 断连压力 32/32、E8 标定健康（漂移/过期/换机换分辨率告警，基线存 `AGENT_HOME`（Windows `%APPDATA%\androidagent`、macOS/Linux `~/.config/androidagent`）下的 `calibration-meta.json`，**不覆盖** `docs/calibration-*`）、E9 HOGP 接管自动检测（真机 GATT 完整、无误报）；离线守卫 `e-probe.py` 84/84。E7 的 `--screen-cycle` / `--dual-drop` 需人工配合熄屏/关蓝牙，脚本与判据已备好。
 - **G 组已完成（2026-11-29 真机验证）**：只改电脑侧 Python，**没有动固件、没有重新烧录**，`unpair` 语义 / bond / CLI 密钥 / 双 central 全程保持。`scroll` 双轴、`path` / `circle` 连续笔画、`intent` step 与 `history` 全通；离线 `g-probe.py` 130/130、真机 `g-stroke-smoke.py` 29/29。真机前后截图（临时目录，不入库）里开发者「指针位置」叠加层记录了 `dX: -400.2` 与蓝色鼠标轨迹线。
 
 - **P0 三步已完成（2026-11-29）**：工程基座（pyproject / LICENSE / NOTICE / CHANGELOG / tag `v0.2.0` / pytest / ruff / CI / C 组 `setup-tools.py` + `doctor.py`）、observation 截图-动作绑定契约、`device_status` 能力协商 + `stop` 急停。工具数 **26 → 28（14 设备 + 14 本地）**，全部只改电脑侧 Python，**没有动固件、没有重新烧录**；当时离线 `pytest -q` 14/14、ruff 全绿，真机 ble 的 `device_status` / `stop` PASS。
-- **架构 S 级已完成（2026-11-29）**：`Runtime.call` 注册表化、`screenshot` content 组装移出协议层、`AGENTS.md` 铁律入仓。28 工具契约与全部离线 / 真机语义不变；新增 `s-handlers-probe.py` 38/38，`pytest -q` **17/17**（正常 + cp1252）。仍待做：E7 `--screen-cycle` / `--dual-drop` 人工配合段、P0-7 完整 verdict（WinRT 抖动）、手机在线时补跑 e6 / g-stroke 真机 smoke；A/B 级架构属产品决策，待确认再做。
+- **架构 S 级已完成（2026-11-29）**：`Runtime.call` 注册表化、`screenshot` content 组装移出协议层、`AGENTS.md` 铁律入仓。28 工具契约与全部离线 / 真机语义不变；新增 `s-handlers-probe.py` 38/38，`pytest -q` 当时 **17/17**（正常 + cp1252；D 级后 18/18）。仍待做：E7 `--screen-cycle` / `--dual-drop` 人工配合段、P0-7 完整 verdict（WinRT 抖动）、手机在线时补跑 e6 / g-stroke 真机 smoke；A/B 级架构属产品决策，待确认再做。
+- **D 级已完成（2026-11-29）**：macOS / Linux 的 `adb` 路径硬阻塞修复、三平台提示分派、`pyproject` macOS classifier、CI `macos-latest` 离线 job、`docs/QUICKSTART.md`、取证文件脱敏。新增 `d-platform-probe.py` 42/42，`pytest -q` 17 → **18/18**。**macOS 真机 BLE 双 central 仍未实测**，对外只标实验性；D-2（ffmpeg 自动安装、18 MiB 截图证据移仓、预编译固件）待拍板。
 
 ## 已知边界
 

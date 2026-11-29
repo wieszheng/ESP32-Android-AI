@@ -27,23 +27,27 @@ python scripts/g-stroke-smoke.py --transport mock    # 离线契约（不连真�
 python scripts/p0-observation-probe.py               # P0-2 observation 契约，38/38
 python scripts/p0-status-probe.py                    # P0-3 device_status / stop，40/40
 python scripts/s-handlers-probe.py                   # S 级注册表 / 协议层解耦守卫，38/38
-python -m pytest -q                                  # 17 项适配：一把跑完全部离线 probe
+python -m pytest -q                                  # 18 项适配：一把跑完全部离线 probe
 python -m ruff check .                               # 全项目 lint（pyproject.toml 配置）
 python scripts/setup-tools.py --check                # 外部二进制只读校验
 python scripts/doctor.py --serial COM7               # C 组只读体检（串口探针 opt-in）
+python scripts/doctor.py --serial /dev/cu.usbserial-0001   # macOS 串口名（Linux /dev/ttyUSB*）
+python scripts/d-platform-probe.py                # D-1 三平台路径 / 提示守卫，42/42
 ```
 
 `ANDROID_AGENT_TRANSPORT`：`ble`（默认，`...0010` 加密 CLI）/ `plain`（`...0000` 明文调试，无需 PAIR 窗口）/ `mock`（离线）。
 `ANDROID_AGENT_HOME` 指定 `client_id.bin` / `pair_key.bin` / `history.jsonl` / `intents.json` / `MEMORY.md`
-的位置，默认在 `%APPDATA%/androidagent`，**不在仓库内**（K 是长期密钥，绝不提交）。
+的位置，默认在 Windows `%APPDATA%\androidagent`、macOS / Linux
+`$XDG_CONFIG_HOME/androidagent`（或 `~/.config/androidagent`），**不在仓库内**
+（K 是长期密钥，绝不提交）。完整从零流程见 `docs/QUICKSTART.md`。
 
 低延迟取帧还需要两个外部二进制（不是 pip 包）：
 
-- `adb`：`ANDROID_AGENT_ADB`，默认 `tools/platform-tools/adb.exe`。
+- `adb`：`ANDROID_AGENT_ADB` 显式覆盖 → 本平台 `tools/platform-tools/adb[.exe]` → PATH 里的 `adb`（`config.resolve_adb()`，D-1）。用 brew / 包管理器装的 adb 会被自动找到；Windows 行为与旧版一致。
 - `scrcpy-server-v3.3.1`：`tools/scrcpy/scrcpy-server-v3.3.1`，需 `adb push` 到 `/data/local/tmp/scrcpy-server.jar`。
-- `ffmpeg`：`tools/ffmpeg/ffmpeg.exe` 是静态单文件 **ffmpeg 9.0.2**（gyan.dev essentials build，取自 `imageio-ffmpeg` wheel），自带 H.264 解码 + MJPEG 编码，不依赖任何 DLL 或剪映安装目录。`find_ffmpeg()` 顺序为 `ANDROID_AGENT_FFMPEG` → `tools/ffmpeg/` → PATH → 已知安装目录，并用 `-version` 实跑校验（旧的 473 KB loader / 剪映目录依赖已移除）。
+- `ffmpeg`：Windows 下 `tools/ffmpeg/ffmpeg.exe` 是静态单文件 **ffmpeg 9.0.2**（gyan.dev essentials build，取自 `imageio-ffmpeg` wheel），自带 H.264 解码 + MJPEG 编码，不依赖任何 DLL 或剪映安装目录；macOS / Linux 用系统包管理器装（文件名无 `.exe`），`setup-tools.py` 会按平台给提示。`find_ffmpeg()` 顺序为 `ANDROID_AGENT_FFMPEG` → `tools/ffmpeg/` → PATH → 已知安装目录，并用 `-version` 实跑校验（旧的 473 KB loader / 剪映目录依赖已移除）。
 
-常用开关：`ANDROID_AGENT_SCRCPY=0` 关闭 scrcpy 回退到纯 screencap；`ANDROID_AGENT_SCRCPY_POWER_ON=1` 仅用于无头 bench（生产默认关，唤醒屏幕归 BLE HID `wake` 管）；`ANDROID_AGENT_BLE_ADDRESS` 在 Windows 把 HOGP 当系统鼠标、广播名变 `None` 时直接 pin 板子地址；`ANDROID_AGENT_SCRCPY_LOG` 把 scrcpy server 日志写到临时文件（E6 smoke 用来断言 `Device clipboard set`）；`ANDROID_AGENT_CALIBRATION_{WARN_DELTA,DRIFT_DELTA,MAX_AGE_DAYS}` 调 E8 阈值。
+常用开关：`ANDROID_AGENT_SCRCPY=0` 关闭 scrcpy 回退到纯 screencap；`ANDROID_AGENT_SCRCPY_POWER_ON=1` 仅用于无头 bench（生产默认关，唤醒屏幕归 BLE HID `wake` 管）；`ANDROID_AGENT_BLE_ADDRESS` 在系统把 HOGP 当鼠标、广播名变 `None` 时直接 pin 板子地址（macOS CoreBluetooth 给的是 UUID 而非 MAC，填 bleak 扫描出的 UUID）；`ANDROID_AGENT_SCRCPY_LOG` 把 scrcpy server 日志写到临时文件（E6 smoke 用来断言 `Device clipboard set`）；`ANDROID_AGENT_CALIBRATION_{WARN_DELTA,DRIFT_DELTA,MAX_AGE_DAYS}` 调 E8 阈值。
 
 ## 模块
 
@@ -111,7 +115,7 @@ P0 组新增 / 扩展（2026-11-29，+2 本地工具 → 28，纯 host 侧、未
 - **笔画必须逐边下达**：固件 `movePaced()` 把一条 move 匀速走成直线，因此 `circle` 的每条边都是独立命令；`STROKE_MAX_COMMANDS=64` 必须 ≥ `CIRCLE_MAX_SEGMENTS+1`，否则默认 36 段圆会被预算误杀。超屏坐标夹到物理边界，长边拆分而不 clamp（clamp 会静默压扁图形）。
 - **观察绑定先于动作**：带 `observation_id` 的输入动作必须先通过 `ObservationStore.validate()`；默认宽松（不传 id 与旧版一致），严格模式由环境变量开启。`screenshot` 会作废旧观察，成功输入会消费它，所以「一图一动作」不是建议而是契约。
 - **急停只释放、不注入**：`stop` 唯一发出的固件命令是 `reset`（释放所有 HID 状态 + 清 `holdUntil`）。不要给急停加 `home` / `click` / `key`，也不要让它断开 BLE 链路；链路断开时的释放由 P0-8 负责。
-- **加工具只改两处**：`TOOLS`（对外 schema）+ `HANDLERS`（怎么产出 data）。`DEVICE_TOOLS` / `LOCAL_TOOLS` / `INPUT_TOOLS` / `ASYNC_LOCAL_TOOLS` 与 `observation_id` schema 注入都从 `HANDLERS` 派生，**不要再手抄一份列表**，也不要往 `Runtime.call` 里加 `if name == ...` 分支；`s-handlers-probe.py` 会在漏注册时立刻报错。图片类结果用 `content="image"` 标记，不要改 `MCPServer`。完整约定见根 `AGENTS.md`。
+- **加工具只改两处**：`TOOLS`（对外 schema）+ `HANDLERS`（怎么产出 data）。`DEVICE_TOOLS` / `LOCAL_TOOLS` / `INPUT_TOOLS` / `ASYNC_LOCAL_TOOLS` 与 `observation_id` schema 注入都从 `HANDLERS` 派生，**不要再手抄一份列表**，也不要往 `Runtime.call` 里加 `if name == ...` 分支；`s-handlers-probe.py` 会在漏注册时立刻报错。- **平台路径不要写死**：`adb` / `ffmpeg` 的二进制名与默认目录按 OS 分派（`config.resolve_adb()` / `scrcpy.find_ffmpeg()`）；诊断文案按平台给（CoreBluetooth 授权与 Terminal.app、BlueZ 权限、Windows HOGP 缓存）。新增外部工具时同步 `setup-tools.py` 的三平台提示与 `d-platform-probe.py` 守卫。**macOS 真机双 central 未实测**，只标实验性，见 `docs/QUICKSTART.md`。完整约定见根 `AGENTS.md`。
 
 ## 验证状态
 
@@ -123,7 +127,8 @@ P0 组新增 / 扩展（2026-11-29，+2 本地工具 → 28，纯 host 侧、未
 - **E 组（2026-11-28 真机）**：`e6-tools-smoke.py` **56/56**（中文短/长文本、多行、emoji、NUL/超长拒绝、`intent_*` 全流程、`video_status`、`history_show`、scrcpy 日志 `Device clipboard set`）；`e7-link-stress.py --rounds 3` **32/32**（3 轮 kill worker 自动恢复、新 PID、`reconnects=3`、bond 与 HID 保持、一次观测到 `peers=2`）；`e9-hogp-check.py --transport ble` 真机 20 个服务/特征完整、`takeover=false`；`python -m host.calibration_health` 探测 PHY110 / 1080×2376 并写入基线。离线 `e-probe.py` **84/84**、`e9-hogp-check.py --offline` **11/11**。
 - **G 组（2026-11-29 真机）**：`g-probe.py` 离线 **130/130**（固件/宿主预算同源、HID 描述符 AC Pan、命令序列录制、失败注入后仍 release、几何守恒、越界拒绝、intent 归一化）；`g-stroke-smoke.py --transport ble` 真机 **29/29**（双轴 scroll 含 pan 边界/clamp/默认 0、path 2 段、circle 36/8 段、非法参数拒绝、intent dry-run、history、HID 与 bond 保持），前后截图的「指针位置」叠加层可见 `dX: -400.2` 与蓝色轨迹；`--transport mock` 离线 **25/25**。全程未改固件、未重新烧录。
 - **P0 三步（2026-11-29）**：工程基座 `pyproject.toml` / LICENSE / NOTICE / CHANGELOG / tag `v0.2.0` / pytest 适配 / ruff / CI / C 组 `setup-tools.py` + `doctor.py`（当时 `pytest -q` 14/14、`ruff check .` 全绿、`doctor --offline` PASS；S 级后 17/17）；observation 契约 `p0-observation-probe.py` **38/38**；能力协商与急停 `p0-status-probe.py` **40/40**。**真机 ble 验证**：daemon `ready transport=ble tools=28`、`device_status` `connected=true` / `toolCount=28`、`stop` 发 `reset` 后 `released=true` / `error=null` / `linkConnected=true`。手机 adb 当时不在线（无线拒绝、USB 未接），故 e6 / g-stroke 等依赖手机的 smoke 本轮未重跑；`e9 --transport ble` 的 GATT 发现撞 WinRT 瞬时抖动超时（已按 E9 给出中文建议），与纯 host 侧改动无关。串口 `doctor --serial COM7` 只读探针返回 `1 info => ok {"fw":"0.1.0","board":"esp32-wroom32e"}`。
-- **架构 S 级（2026-11-29，纯 host 侧）**：`s-handlers-probe.py` **38/38**（注册表完整性、派生集合、schema 注入、协议层解耦的源码静态断言、`format_tool_content` 纯函数、mock 下 28 个工具全量分发）；`pytest -q` **17/17**（正常与 cp1252 两种 locale）、`ruff check .` 全绿。28 工具契约、observation / history / intent 回放语义逐项保持；根 `AGENTS.md` 把踩坑铁律搬进仓库。未改固件、未重新烧录。
+- **架构 S 级（2026-11-29，纯 host 侧）**：`s-handlers-probe.py` **38/38**（注册表完整性、派生集合、schema 注入、协议层解耦的源码静态断言、`format_tool_content` 纯函数、mock 下 28 个工具全量分发）；`pytest -q` 当时 **17/17**（正常与 cp1252 两种 locale；D 级后 18/18）、`ruff check .` 全绿。28 工具契约、observation / history / intent 回放语义逐项保持；根 `AGENTS.md` 把踩坑铁律搬进仓库。未改固件、未重新烧录。
+- **D 级（2026-11-29，跨平台收口）**：`d-platform-probe.py` **42/42**（adb 解析四支、三平台 ffmpeg / adb / 串口 / BLE 提示、E9 分类器不变、pyproject / CI / QUICKSTART 静态断言、取证文件脱敏）；`pytest -q` **18/18**（正常与 cp1252 两种 locale）、`ruff check .` 全绿。CI 新增 `macos-latest` × Py 3.12 只跑离线套件；Windows 的 `C.ADB` 仍指向原有 `adb.exe`，`setup-tools --check` / `doctor --offline` 三项外部二进制全 ok。未改固件、未重新烧录。
 - 全量 P0 回归见 `docs/regression-2026-11-28.md`。
 
 ## 后续
