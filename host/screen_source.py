@@ -186,21 +186,38 @@ class ScreenSource:
         return await asyncio.to_thread(self.frames.capture)
 
     async def _sample_stable(self) -> StableFrame:
-        """Actively capture frames until the UI stops changing."""
+        """Actively capture frames until the UI stops changing.
+
+        `is_stable()` cannot decide anything until it holds `count`
+        consecutive frames. On a slow wireless-adb link a single
+        `adb exec-out screencap -p` can cost ~3.7 s, so the old wall-clock
+        timeout (4.0 s) fired after only 2 frames and returned
+        `stable=false` from an UNDECIDABLE state -- every screenshot looked
+        STALE and the external Agent never dared to act (real --live-loop
+        finding, 2026-11-29). The soft timeout therefore only applies AFTER
+        enough samples exist; before that we keep sampling, bounded by
+        `max_samples` so a hung capture can never spin forever.
+        """
         started = self._clock()
         while True:
             f = await self._grab()
             self._ring.push(f)
             hist = self._ring.history()
-            ok, delta = is_stable(hist, count=self.count,
-                                  threshold=self.threshold)
             waited = self._clock() - started
+            enough = len(hist) >= self.count
+            ok, delta = (is_stable(hist, count=self.count,
+                                   threshold=self.threshold)
+                         if enough else (False, 255.0))
             if ok:
                 return StableFrame(f, True, "stable", delta, len(hist), waited)
-            if waited >= self.timeout_s or len(hist) >= self.max_samples:
-                reason = "unsettled-on-timeout" if waited >= self.timeout_s \
-                    else "sample-limit"
-                return StableFrame(f, False, reason, delta, len(hist), waited)
+            # Hard ceiling always wins: never spin forever on a hung capture.
+            if len(hist) >= self.max_samples:
+                return StableFrame(f, False, "sample-limit", delta,
+                                   len(hist), waited)
+            # Soft timeout is meaningful only once stability is decidable.
+            if enough and waited >= self.timeout_s:
+                return StableFrame(f, False, "unsettled-on-timeout",
+                                   delta, len(hist), waited)
             await self._sleep(self.poll_s)
 
     async def capture_stable(self, *, wait: bool = True) -> StableFrame:

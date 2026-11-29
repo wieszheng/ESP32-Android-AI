@@ -45,6 +45,10 @@ EXPECTED_TOOLS = {
     "memory_recall", "memory_add",
 }
 
+# Mirrors host/config.py STABLE_FRAME_COUNT. Kept local so this MCP client
+# stays dependency-free (AGENTS.md section 2 forbids new dependencies).
+MIN_STABLE_SAMPLES = 3
+
 
 def _pump(stream, out: queue.Queue) -> None:
     """Keep draining a pipe so a chatty server can never block on a full pipe."""
@@ -378,6 +382,12 @@ def run_offline_tools(client: McpClient, ck, notes) -> None:
     ck("screenshot captureMode is on-demand stable screencap",
        meta.get("captureMode") == "on-demand-stable-screencap",
        str(meta.get("captureMode")))
+    # A verdict needs >= STABLE_FRAME_COUNT frames. On a slow wireless-adb
+    # link the old sampler returned after 2 frames and looked STALE forever.
+    ck("screenshot verdict uses at least STABLE_FRAME_COUNT samples",
+       isinstance(meta.get("frameSamples"), int)
+       and meta["frameSamples"] >= MIN_STABLE_SAMPLES,
+       str(meta.get("frameSamples")))
     notes.append("screenshot stable-frame evidence: "
                  + json.dumps({k: meta.get(k) for k in
                                ("stable", "stabilityReason", "meanFrameDelta",
@@ -444,6 +454,13 @@ def run_live_loop(client: McpClient, ck, notes) -> None:
        and "frameSamples" in m1 and "captureMode" in m1,
        str({k: m1.get(k) for k in
             ("stable", "stabilityReason", "meanFrameDelta", "frameSamples")}))
+    # Regression guard for the real --live-loop finding: even on a slow
+    # wireless-adb link the verdict must rest on >= STABLE_FRAME_COUNT frames,
+    # never on an undecidable 2-frame "unsettled-on-timeout".
+    ck("stable verdict is based on >= STABLE_FRAME_COUNT samples",
+       isinstance(m1.get("frameSamples"), int)
+       and m1["frameSamples"] >= MIN_STABLE_SAMPLES,
+       str(m1.get("frameSamples")))
     notes.append("first screenshot (on-demand, no decoder): " + json.dumps(
         {k: m1.get(k) for k in ("source", "stable", "stabilityReason",
                                 "frameSamples", "settledSeconds", "width",

@@ -133,6 +133,49 @@ async def l2() -> None:
     ck("L2 no stream -> honest unstable + reason",
        not sf2.stable and sf2.reason == "no-frame-history", sf2.reason)
 
+    # Slow wireless-adb link (real --live-loop finding, 2026-11-29): one
+    # on-demand screencap can cost ~3.7 s while STABLE_FRAME_TIMEOUT_S=4.0.
+    # The old sampler bailed out after 2 frames (< STABLE_FRAME_COUNT=3),
+    # returning stable=false from an UNDECIDABLE state on EVERY screenshot,
+    # so the external Agent never dared to act. Reproduce with a fake clock
+    # and a fake frame source -- no real sleeping, no adb.
+    class _SlowClock:
+        def __init__(self) -> None:
+            self.t = 0.0
+
+        def __call__(self) -> float:
+            return self.t
+
+        def advance(self, dt: float) -> None:
+            self.t += dt
+
+    slow_clock = _SlowClock()
+    still_src = FrameSource(mock=True)
+
+    class _SlowFrames:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def capture(self):
+            self.calls += 1
+            slow_clock.advance(3.7)   # one slow `adb exec-out screencap -p`
+            return still_src.capture()  # deterministic still UI
+
+    async def _no_sleep(_dt: float) -> None:
+        return None
+
+    slow_frames = _SlowFrames()
+    sc3 = ScreenSource(slow_frames, count=3, threshold=1.8,
+                       timeout_s=4.0, poll_s=0.06,
+                       clock=slow_clock, sleep=_no_sleep)
+    sf3 = await sc3.capture_stable()
+    ck("L2 slow adb never returns before STABLE_FRAME_COUNT samples",
+       sf3.samples >= 3 and slow_frames.calls >= 3,
+       f"samples={sf3.samples} calls={slow_frames.calls} reason={sf3.reason}")
+    ck("L2 slow adb still reaches stable=true",
+       sf3.stable and sf3.reason == "stable",
+       f"stable={sf3.stable} reason={sf3.reason} delta={sf3.mean_delta}")
+
     ui = UiHierarchy(mock=True)
     ck("L2 selectors yield exact physical-pixel centers",
        ui.center_of({"text": "抖音"}) == (390, 980)
@@ -210,6 +253,10 @@ async def l2() -> None:
        "class FrameRing" in ss_src and "def _sample_stable" in ss_src
        and "to_thread" in ss_src and "FRAME_CAPTURE_MAX_SAMPLES" in
        (ROOT / "host" / "config.py").read_text(encoding="utf-8"))
+    ck("L2 soft timeout only fires after enough samples to decide",
+       "enough = len(hist) >= self.count" in ss_src
+       and "if enough and waited >= self.timeout_s" in ss_src
+       and "if waited >= self.timeout_s or" not in ss_src)
     ck("L2 capture mode is on-demand stable screencap",
        C.FRAME_CAPTURE_MODE == "on-demand-stable-screencap")
     ck("L2 uiautomator is read-only (no input injection)",

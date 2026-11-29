@@ -182,7 +182,12 @@ FRAME_CAPTURE_MODE = "on-demand-stable-screencap"
 FRAME_CAPTURE_MAX_SAMPLES = 12   # hard cap per screenshot (never loop forever)
 STABLE_FRAME_DIFF = 1.8         # mean abs 8-bit grey delta on a 64px thumbnail
 STABLE_FRAME_COUNT = 3          # consecutive similar frames required
-STABLE_FRAME_TIMEOUT_S = 4.0    # give up and return the newest frame anyway
+# SOFT timeout: only enforced AFTER >= STABLE_FRAME_COUNT frames exist. On a
+# slow wireless-adb link one screencap can cost ~3.7 s; an early wall-clock
+# cutoff used to return stable=false from an undecidable 2-frame state and
+# stalled the external Agent forever (real --live-loop, 2026-11-29).
+# FRAME_CAPTURE_MAX_SAMPLES must stay >= STABLE_FRAME_COUNT.
+STABLE_FRAME_TIMEOUT_S = 4.0
 STABLE_POLL_S = 0.06
 UI_DUMP_PATH = "/sdcard/aa_ui.xml"   # read-only uiautomator dump target
 UI_DUMP_TIMEOUT_S = 20.0
