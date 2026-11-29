@@ -10,7 +10,12 @@ Design:
   * ``ResilientSession`` is a drop-in replacement for any ReplyRouter. It owns
     one ``LinkBackend``. A dropped link (worker exit, ``broken`` event, command
     error/timeout) marks the link down and immediately schedules a background
-    reconnect with exponential backoff; the next command waits for it.
+    reconnect with capped backoff that runs FOREVER (never "exhausted").
+  * **The MCP connection is fully decoupled from the hardware link.** A tool
+    call on a down link returns an actionable error in milliseconds; the WinRT
+    ACL cooldown (5 s) and cold start (13-45 s) are paid ONLY by the background
+    task. The old design awaited that whole recovery loop inside ``command()``,
+    which is what made the user see "waiting for cooldown" while operating.
   * A command interrupted by a drop is **never replayed** -- we cannot know
     whether the board executed it -- so the caller gets a clear "not replayed,
     retry" error. This is deliberate P0-8 safety (no double clicks).
@@ -32,6 +37,7 @@ from typing import Any, Callable, Awaitable, Optional
 
 from . import config as C
 from . import session as S
+from . import diagnostics as DG
 from .session import CommandError, Reply
 
 # --- policy -----------------------------------------------------------------
@@ -44,15 +50,35 @@ MAX_DELAY_S = float(os.environ.get("ANDROID_AGENT_RECONNECT_MAX_DELAY", "8.0"))
 # database even with BluetoothCacheMode.UNCACHED, and start_notify(...0012)
 # fails with BleakCharacteristicNotFoundError. Measured on real hardware:
 # 0 s cooldown -> second worker fails; 5 s cooldown -> succeeds first try.
-# Enforce this floor on every reconnect attempt (including the first one).
+# This floor is paid ONLY by the background recovery task. A tool call NEVER
+# sleeps here: `command()` returns an actionable error immediately while
+# recovery continues behind it (see command() / _reconnect_loop() below).
 LINK_RELEASE_S = float(os.environ.get("ANDROID_AGENT_LINK_RELEASE_S", "5.0"))
 KEEPALIVE_S = float(os.environ.get("ANDROID_AGENT_KEEPALIVE", "5.0"))
 REPLAY = False          # never auto-replay an interrupted device command
+# Recovery used to stop for good after MAX_ATTEMPTS ("reconnect exhausted").
+# A board that came back 2 minutes later was never reconnected until a human
+# restarted the server. Recovery now keeps running in the background with a
+# capped backoff until the link is up or close() is called.
+RECOVERY_FOREVER = True
+RECOVERY_MAX_DELAY_S = float(
+    os.environ.get("ANDROID_AGENT_RECOVERY_MAX_DELAY", "30.0"))
+# A tool call must not wait for hardware. This is the entire "cooldown while
+# using it" fix: 0 s of ACL/WinRT waiting on the MCP request path.
+TOOL_CALL_RECOVERY_WAIT_S = 0.0
 
 
-def _backoff(attempt: int) -> float:
-    return max(LINK_RELEASE_S,
-               min(MAX_DELAY_S, BASE_DELAY_S * (2 ** max(0, attempt - 1))))
+def _recovery_delay(attempt: int, cooldown_s: float) -> float:
+    """Backoff for ONE background recovery round (never a tool call).
+
+    ``cooldown_s`` is LINK_RELEASE_S for a real BLE worker and 0 for the
+    in-process mock, which has no OS-level ACL to release. Growth is capped at
+    RECOVERY_MAX_DELAY_S so a board that is off for an hour still gets retried
+    every 30 s instead of never.
+    """
+    return max(cooldown_s,
+               min(RECOVERY_MAX_DELAY_S,
+                   BASE_DELAY_S * (2 ** max(0, attempt - 1))))
 
 
 @dataclass
@@ -65,6 +91,10 @@ class LinkState:
     backend: str = ""
     pid: Optional[int] = None
     auto_reconnect: bool = True
+    phase: str = "initializing"          # initializing|connecting|ready|recovering|down
+    recovery_attempts: int = 0           # background recovery rounds
+    recovery_active: bool = False        # a recovery task is running
+    next_retry_s: Optional[float] = None # seconds until the next attempt
 
     def as_dict(self) -> dict:
         return {
@@ -72,11 +102,20 @@ class LinkState:
             "reconnects": self.reconnects, "attempts": self.attempts,
             "last_error": self.last_error, "backend": self.backend,
             "pid": self.pid, "auto_reconnect": self.auto_reconnect,
+            "phase": self.phase, "recoveryAttempts": self.recovery_attempts,
+            "recoveryActive": self.recovery_active,
+            "nextRetryS": self.next_retry_s,
+            "diagnosis": DG.classify(
+                self.last_error, connected=self.connected, phase=self.phase,
+                ready=self.phase == "ready"),
             "policy": {"max_attempts": MAX_ATTEMPTS,
                        "base_delay_s": BASE_DELAY_S,
                        "max_delay_s": MAX_DELAY_S,
                        "link_release_s": LINK_RELEASE_S,
-                       "keepalive_s": KEEPALIVE_S, "replay": REPLAY},
+                       "keepalive_s": KEEPALIVE_S, "replay": REPLAY,
+                       "recovery_forever": RECOVERY_FOREVER,
+                       "recovery_max_delay_s": RECOVERY_MAX_DELAY_S,
+                       "cooldown_paid_on_tool_calls": False},
         }
 
 
@@ -86,6 +125,10 @@ class InProcessBackend:
     """Mock transport: the session object itself, no child process."""
 
     backend_name = "in-process"
+    # No OS-level ACL, no WinRT cold start: a reopen is instantaneous and
+    # deterministic, so it MAY run on the tool-call path (offline probes).
+    instant_reconnect = True
+    acl_cooldown_s = 0.0
 
     def __init__(self, sess: S.ReplyRouter) -> None:
         self.sess = sess
@@ -116,6 +159,11 @@ class WorkerBackend:
     """The real GATT link, isolated in a fresh Python process."""
 
     backend_name = "worker"
+    # A fresh process needs LINK_RELEASE_S for the old ACL to disappear and
+    # 13-45 s for WinRT to enumerate. NEVER reopen this on a tool call; the
+    # background recovery loop owns it.
+    instant_reconnect = False
+    acl_cooldown_s = LINK_RELEASE_S
 
     def __init__(self, transport: str) -> None:
         self.transport = transport
@@ -311,56 +359,70 @@ class ResilientSession:
         used to kill the server before it could answer `initialize`, which
         MCP clients report as "MCP error -32000: Connection closed". A link
         can legitimately be unavailable at startup (board off, Windows HOGP
-        takeover, WinRT cold start), so stay up in a degraded state and let
-        the reconnect loop bring it back in the background. `command()`
-        already waits for an in-flight recovery or triggers `_open()` itself,
-        and reports "link down" explicitly until the board is reachable.
+        takeover, WinRT cold start), so stay up in a degraded state and arm
+        the FOREVER background recovery loop. The MCP connection stays usable
+        throughout: `link_status` reports phase / diagnosis / nextRetryS, and
+        a tool call on a real (non-instant) link fails immediately with an
+        actionable error instead of waiting for the hardware.
         """
         try:
             await self._open(initial=True)
         except CommandError as e:
             self.state.connected = False
+            self.state.phase = "down"
             self.state.last_error = f"{type(e).__name__}: {e}"
-            if self.state.auto_reconnect and (
-                    self._reconnect_task is None or self._reconnect_task.done()):
-                self._reconnect_task = asyncio.create_task(
-                    self._reconnect_loop(self.state.last_error))
+            self._arm_recovery()
         return self
 
+    def _arm_recovery(self) -> None:
+        """Arm the forever background loop unless one is already running."""
+        if not self.state.auto_reconnect:
+            return
+        if self._reconnect_task is not None and not self._reconnect_task.done():
+            return
+        self._reconnect_task = asyncio.create_task(
+            self._reconnect_loop(self.state.last_error or "link down"))
+
     async def _open(self, initial: bool = False) -> None:
+        """ONE connection attempt. Retries belong to `_reconnect_loop()`.
+
+        Keeping `_open()` single-shot is what makes tool-call latency bounded:
+        a real BLE worker reopen can cost 13-45 s of WinRT cold start, so it
+        must never be invoked from `command()`. Only the background loop (or
+        the instant in-process mock) calls it.
+        """
         async with self._lock:
             if self._backend is not None and not self._backend.broken \
                     and self.state.connected:
                 return
-            rounds = 1 if initial else MAX_ATTEMPTS
-            last: Optional[str] = None
-            for attempt in range(1, rounds + 1):
-                self.state.attempts = attempt
-                backend = await self._factory()
-                backend.on_broken = self._handle_broken
-                try:
-                    st = await backend.start()
-                except Exception as e:
-                    last = f"{type(e).__name__}: {e}"
-                    await self._retire(backend)
-                    if not initial:
-                        await asyncio.sleep(_backoff(attempt))
-                    continue
-                old = self._backend
-                self._backend = backend
-                await self._retire(old)
-                self.status = dict(st)
-                self.state.connected = True
-                self.state.backend = backend.backend_name
-                self.state.pid = backend.pid
-                self.state.last_error = None
-                if not initial:
-                    self.state.reconnects += 1
+            self.state.phase = "connecting"
+            self.state.attempts = 1
+            backend = await self._factory()
+            backend.on_broken = self._handle_broken
+            try:
+                st = await backend.start()
+            except Exception as e:
+                self.state.last_error = f"{type(e).__name__}: {e}"
+                await self._retire(backend)
+                self.state.connected = False
+                if initial:
+                    raise CommandError(
+                        f"link unavailable: {self.state.last_error}")
                 return
-            self.state.connected = False
-            self.state.last_error = last or "connect failed"
-            if initial:
-                raise CommandError(f"link unavailable: {self.state.last_error}")
+            old = self._backend
+            self._backend = backend
+            self.status = dict(st)
+            self.state.connected = True
+            self.state.phase = "ready"
+            self.state.recovery_active = False
+            self.state.recovery_attempts = 0
+            self.state.next_retry_s = None
+            self.state.backend = backend.backend_name
+            self.state.pid = backend.pid
+            self.state.last_error = None
+            if not initial:
+                self.state.reconnects += 1
+            await self._retire(old)
 
     async def _retire(self, backend: Any) -> None:
         if backend is None:
@@ -371,41 +433,82 @@ class ResilientSession:
             pass
 
     async def _handle_broken(self, reason: str) -> None:
-        if not self.state.auto_reconnect:
-            self.state.connected = False
-            self.state.last_error = reason
-            return
-        if self._reconnect_task and not self._reconnect_task.done():
-            return
         self.state.connected = False
         self.state.last_error = reason
-        self._reconnect_task = asyncio.create_task(self._reconnect_loop(reason))
+        self.state.phase = "down"
+        if not self.state.auto_reconnect:
+            return
+        self._arm_recovery()
 
     async def _reconnect_loop(self, reason: str) -> None:
-        for attempt in range(1, MAX_ATTEMPTS + 1):
-            await asyncio.sleep(_backoff(attempt))
-            try:
-                await self._open()
+        """FOREVER background recovery. All cooldowns are paid HERE.
+
+        The old loop ran MAX_ATTEMPTS times then wrote "reconnect exhausted",
+        after which a board that came back minutes later was never reconnected
+        until a human restarted the server. That was the "MCP connected but
+        board offline" bug. Recovery now keeps retrying with a capped backoff
+        until connected or close(). `command()` never awaits this task.
+        """
+        round_no = 0
+        try:
+            while RECOVERY_FOREVER and self.state.auto_reconnect:
                 if self.state.connected:
                     return
-            except Exception as e:
-                self.state.last_error = f"{type(e).__name__}: {e}"
-        self.state.last_error = (f"reconnect exhausted after {MAX_ATTEMPTS} "
-                                 f"attempts (last: {self.state.last_error})")
+                round_no += 1
+                self.state.recovery_attempts = round_no
+                self.state.recovery_active = True
+                self.state.phase = "recovering"
+                backend = self._backend
+                cooldown = float(getattr(backend, "acl_cooldown_s",
+                                         LINK_RELEASE_S))
+                delay = _recovery_delay(round_no, cooldown)
+                self.state.next_retry_s = round(delay, 2)
+                await asyncio.sleep(delay)
+                if not self.state.auto_reconnect or self.state.connected:
+                    return
+                self.state.next_retry_s = None
+                self.state.phase = "connecting"
+                try:
+                    await self._open()
+                except Exception as e:
+                    self.state.last_error = f"{type(e).__name__}: {e}"
+                if self.state.connected:
+                    return
+                self.state.phase = "recovering"
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:                       # noqa: BLE071 - never die
+            self.state.last_error = f"{type(e).__name__}: {e}"
+        finally:
+            self.state.recovery_active = False
+            self.state.next_retry_s = None
+            if not self.state.connected:
+                self.state.phase = "down"
 
     async def command(self, line: str,
                       timeout: float = C.COMMAND_TIMEOUT_S) -> Reply:
         if self._backend is None or self._backend.broken or not self.state.connected:
-            if self._reconnect_task and not self._reconnect_task.done():
-                try:
-                    await asyncio.wait_for(asyncio.shield(self._reconnect_task),
-                                           timeout=timeout)
-                except asyncio.TimeoutError:
-                    raise CommandError(f"link down, reconnecting: {self.state.last_error}")
-            else:
+            instant = bool(getattr(self._backend, "instant_reconnect", False))
+            if instant:
+                # In-process mock: no ACL, no WinRT cold start. A single
+                # instantaneous reopen keeps the offline contract deterministic
+                # and costs nothing on the tool-call path.
                 await self._open()
+            else:
+                # Real BLE worker: NEVER pay the 5 s ACL cooldown or 13-45 s
+                # WinRT cold start inside a tool call. Arm the forever loop
+                # and return an actionable error NOW; link_status shows the
+                # recovery phase. This is the "waiting for cooldown while
+                # using it" fix.
+                self._arm_recovery()
+                diag = DG.classify(self.state.last_error, connected=False,
+                                   phase=self.state.phase, ready=False)
+                raise CommandError(DG.decorate(
+                    f"link down: {self.state.last_error or 'board not connected'}",
+                    diag))
         if self._backend is None or self._backend.broken:
-            raise CommandError(f"link down: {self.state.last_error or 'not connected'}")
+            raise CommandError(DG.decorate(
+                f"link down: {self.state.last_error or 'not connected'}"))
         try:
             reply = await self._backend.command(line, timeout)
             self.status = dict(self._backend.status)
@@ -413,8 +516,8 @@ class ResilientSession:
         except CommandError as e:
             if "link broken" in str(e).lower() or "no reply" in str(e).lower():
                 await self._handle_broken(str(e))
-                raise CommandError(
-                    f"{e}; link recovery started, command NOT replayed -- retry")
+                raise CommandError(DG.decorate(
+                    f"{e}; link recovery started, command NOT replayed -- retry"))
             raise
         except Exception as e:
             await self._handle_broken(f"{type(e).__name__}: {e}")
@@ -422,11 +525,18 @@ class ResilientSession:
 
     async def close(self) -> None:
         self.state.auto_reconnect = False
-        if self._reconnect_task and not self._reconnect_task.done():
+        if self._reconnect_task is not None and not self._reconnect_task.done():
             self._reconnect_task.cancel()
+            try:
+                await self._reconnect_task
+            except (asyncio.CancelledError, Exception):
+                pass
         await self._retire(self._backend)
         self._backend = None
         self.state.connected = False
+        self.state.phase = "down"
+        self.state.recovery_active = False
+        self.state.next_retry_s = None
 
     def link_state(self) -> dict:
         d = self.state.as_dict()

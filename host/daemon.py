@@ -21,6 +21,7 @@ from . import resilience as R
 from . import intents as IT
 from . import calibration_health as CH
 from . import capabilities as CAP
+from . import diagnostics as DG
 from .observations import ObservationStore
 from .actions import Actions, BUTTONS
 from .frame_source import FrameSource
@@ -42,7 +43,7 @@ def _schema(props: dict, required: list[str] | None = None) -> dict:
 
 
 TOOLS: list[dict] = [
-    {"name": "screenshot", "description": "Capture the phone screen. Returns an image from the low-latency scrcpy stream, falling back to ADB screencap. If it is black/AOD, call wake first.",
+    {"name": "screenshot", "description": "Capture the phone screen ON DEMAND via ADB screencap and wait for the UI to settle: consecutive frame fingerprints are compared, then the last frame is returned with stable/stale evidence. If stable=false or a STALE warning is present, do NOT act on that frame; wait and screenshot again. If it is black/AOD, call wake first. Returns observationId for binding the next action.",
      "inputSchema": _schema({"wait": B})},
     {"name": "tap", "description": "Tap a pixel of the last screenshot. count=2 double-taps; aim=true re-corrects using the live cursor for small targets.",
      "inputSchema": _schema({"x": X, "y": X, "count": I, "aim": B}, ["x", "y"])},
@@ -70,7 +71,7 @@ TOOLS: list[dict] = [
     {"name": "circle", "description": "Draw a circle of pixel radius r around (x,y) with a held BLE HID button (upstream Actor 'circle'). segments 8..120, default 36; r is in X units for intent steps.",
      "inputSchema": _schema({"x": X, "y": X, "r": X,
                              "segments": I, "step": I}, ["x", "y", "r"])},
-    {"name": "device_info", "description": "Health of cmd / hid / video plus firmware, board, diag and status.",
+    {"name": "device_info", "description": "Health of cmd / hid / on-demand frame capture plus firmware, board, diag and status.",
      "inputSchema": _schema({})},
     {"name": "calibrate", "description": "Quick in-session check of pixelsPerHidUnit. Full recalibration is scripts/calibrate-focus.py.",
      "inputSchema": _schema({})},
@@ -99,9 +100,9 @@ TOOLS: list[dict] = [
      "inputSchema": _schema({})},
     {"name": "stop", "description": "Emergency stop: invalidate every observation and send the firmware `reset` command to release all held HID keys/buttons and cancel a timed press. Emits no input event and does NOT disconnect the BLE link.",
      "inputSchema": _schema({"reason": T})},
-    {"name": "link_status", "description": "Health of the board link: transport, connected state, auto-reconnect count and last error.",
+    {"name": "link_status", "description": "Health of the board link: transport, connected state, phase (initializing/connecting/ready/recovering/down), background recovery state (recoveryActive/recoveryAttempts/nextRetryS) and a machine-readable diagnosis with an actionable recovery step. The MCP connection stays usable while the board is offline.",
      "inputSchema": _schema({})},
-    {"name": "video_status", "description": "Health of the low-latency scrcpy video pipeline: ffmpeg path, decoded frame count, resolution and last-frame age.",
+    {"name": "video_status", "description": "Status of the on-demand frame capture policy and the scrcpy CONTROL-ONLY clipboard channel. No ffmpeg, no video stream, no decoded frames: screenshots are on-demand ADB screencap with stable-frame sampling. Reports clipboardWrites, resolution and control socket readiness.",
      "inputSchema": _schema({})},
     {"name": "memory_recall", "description": "Find remembered user preferences / app facts matching a query.",
      "inputSchema": _schema({"query": T})},
@@ -200,7 +201,18 @@ def _reg(fn: Callable[..., Any], *, kind: str = "local", binds: bool = False,
 # --- device handlers (14) ----------------------------------------------------
 
 async def _h_screenshot(rt: Runtime, args: dict) -> dict:
-    data = await rt.actions.screenshot(args.get("wait", True))
+    # MCP `screenshot` is the ONE place that must expose L2 stable-frame
+    # evidence. It used to call Actions.screenshot() (a blind screencap), so
+    # an external Agent could not tell an animation mid-frame from a settled
+    # screen -- the exact "screenshot timing" bug from the first live task.
+    wait = args.get("wait", True)
+    if rt.screen is not None:
+        sf = await rt.screen.capture_stable(wait=wait)
+        data = sf.as_dict()
+    else:
+        # Background boot has not wired ScreenSource yet. Never fail the tool:
+        # a single on-demand frame keeps the MCP connection usable.
+        data = await rt.actions.screenshot(wait)
     obs = rt.observations.issue(
         data["width"], data["height"], data.get("source", "screencap"))
     data.update({"observationId": obs.id, "frameTime": obs.frame_time,
@@ -449,10 +461,11 @@ class Runtime:
         self.session = await R.connect()
         # In mock mode there is no real cursor, so trust the calibration model.
         self.pointer = Pointer(self.session, None if self.mock else self.frames.read_pointer)
-        # Low-latency scrcpy video + Unicode clipboard. start() is
-        # non-blocking; capture() falls back to screencap until the first
-        # decoded frame arrives. Mock mode keeps a no-op session so the
-        # offline contract probe still exercises paste_text.
+        # scrcpy is a CONTROL-ONLY clipboard channel now (video=false,
+        # audio=false). No ffmpeg, no H.264 stream, no decoder. Frames come
+        # from on-demand screencap via ScreenSource below; attaching it keeps
+        # paste_text's SET_CLIPBOARD path (data only) working. start() is
+        # non-blocking. Mock mode keeps a no-op session for offline probes.
         self.scrcpy = ScrcpySession(mock=self.mock,
                                     log_path=C.SCRCPY_LOG_FILE)
         self.scrcpy.start()
@@ -649,11 +662,17 @@ class Runtime:
                 "reconnects": 0, "backend": "in-process", "note": "legacy session"}
 
     def _video_status(self) -> dict:
-        if self.scrcpy is None:
-            return {"enabled": False, "ready": False,
-                    "phase": "initializing",
-                    "error": "scrcpy session not started"}
-        return self.scrcpy.status()
+        st = self.scrcpy.status() if self.scrcpy is not None else {
+            "enabled": False, "ready": False, "mock": self.mock,
+            "phase": "initializing", "error": "scrcpy session not started"}
+        # `video_status` is a legacy name kept for the 28-tool contract. It
+        # now reports the on-demand capture policy + the control-only
+        # clipboard channel, NEVER an ffmpeg/decoded-frame video pipeline.
+        st["captureMode"] = C.FRAME_CAPTURE_MODE
+        st["stableFrame"] = self.screen.status() if self.screen else None
+        st["videoStream"] = False
+        st["ffmpeg"] = None
+        return st
 
     async def _intent_run(self, args: dict) -> dict:
         """Replay a saved recipe. Steps are converted from 0-1000 units to the
@@ -738,10 +757,15 @@ class MCPServer:
         if mid is None:
             return None  # notification: never reply
         if method == "initialize":
+            # The upstream esp32agent CLI puts the observe->act->confirm loop
+            # in initialize.instructions so an external MCP Agent gets the
+            # contract even if it never reads docs/agent-rules.md. Handshake
+            # must stay hardware-free: DG.instructions() is a pure string.
             return {"jsonrpc": "2.0", "id": mid, "result": {
                 "protocolVersion": C.PROTOCOL_VERSION,
                 "capabilities": {"tools": {}},
-                "serverInfo": {"name": C.SERVER_NAME, "version": C.SERVER_VERSION}}}
+                "serverInfo": {"name": C.SERVER_NAME, "version": C.SERVER_VERSION},
+                "instructions": DG.instructions()}}
         if method == "ping":
             return {"jsonrpc": "2.0", "id": mid, "result": {}}
         if method == "tools/list":
@@ -769,9 +793,18 @@ class MCPServer:
                     image=bool(handler and handler.content == "image"))
                 return {"jsonrpc": "2.0", "id": mid, "result": {"content": content}}
             except Exception as e:
+                # Keep content[0] byte-identical to the historical error text
+                # (offline probes assert on it), and ADD a machine-readable
+                # diagnosis so an external MCP Agent can follow `action`
+                # instead of retrying blindly. link_status carries the same
+                # classification for a board that is offline at rest.
+                parts = [{"type": "text", "text": f"{type(e).__name__}: {e}"}]
+                diag = DG.classify(str(e))
+                if diag.get("code") not in ("ok", "unknown"):
+                    parts.append({"type": "text", "text": json.dumps(
+                        {"diagnosis": diag}, ensure_ascii=False)})
                 return {"jsonrpc": "2.0", "id": mid, "result": {
-                    "isError": True,
-                    "content": [{"type": "text", "text": f"{type(e).__name__}: {e}"}]}}
+                    "isError": True, "content": parts}}
         return {"jsonrpc": "2.0", "id": mid,
                 "error": {"code": -32601, "message": f"method not found: {method}"}}
 

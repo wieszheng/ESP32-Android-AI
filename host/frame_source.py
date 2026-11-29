@@ -1,13 +1,16 @@
-"""Read-only ADB frame capture + scrcpy low-latency video + pointer reading.
+"""Read-only ADB on-demand frame capture + pointer reading.
 
-ADB is used *only* to look at the phone: `exec-out screencap -p` (fallback),
-scrcpy H.264 video frames, `dumpsys input` for hoveringPointers. No
-`adb shell input` is ever issued -- every action goes out as a BLE HID report
-from the ESP32 (see actions.py).
+ADB is used *only* to look at the phone: `exec-out screencap -p` on demand and
+`dumpsys input` for hoveringPointers. No `adb shell input` is ever issued --
+every action goes out as a BLE HID report from the ESP32 (see actions.py).
 
-When a ScrcpySession is attached, `capture()` returns its newest decoded frame
-(a memory read) instead of paying for a fresh screencap round trip. It falls
-back to screencap automatically whenever no fresh frame is available.
+The permanent scrcpy H.264 / ffmpeg video stream was REMOVED (2026-11-29).
+`ScreenSource.capture_stable()` now drives a short burst of `capture()` calls
+and returns the last frame once the UI settles. ScrcpySession attached here is
+a CONTROL-ONLY clipboard channel: `latest_frame()` intentionally returns None,
+so this path always falls back to on-demand screencap. The legacy "prefer a
+fresh live frame" branch is kept as a pure, testable guard (p1c-probe) and as
+a safe hook should a stream ever be reintroduced.
 """
 from __future__ import annotations
 
@@ -55,7 +58,12 @@ class FrameSource:
         self.scrcpy = None
 
     def attach_scrcpy(self, session) -> None:
-        """Attach the optional low-latency frame source (host/scrcpy.py)."""
+        """Attach the control-only clipboard session (host/scrcpy.py).
+
+        Kept for paste_text plumbing and the legacy live-frame guard. The
+        runtime no longer produces live frames: `latest_frame()` returns None,
+        so `capture()` always uses on-demand `screencap`.
+        """
         self.scrcpy = session
 
     def _run(self, args: list[str], timeout: float = 45) -> subprocess.CompletedProcess:

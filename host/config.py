@@ -172,11 +172,14 @@ LINK_GUARD_FAILS = 3            # consecutive probe failures before "broken"
 LINK_GUARD_HALFOPEN_S = 0.5     # in-process retry delay before counting a fail
 LINK_GUARD_RETRY_S = 1.5        # delay between failed probe rounds
 
-# --- L2: stable frame + UI hierarchy (2026-11-29) ---------------------------
-# scrcpy is a 30 fps *stream*; the old runtime kept only `_latest` and slept a
-# flat 0.18 s, so screenshots landed on animation frames. A frame is stable
-# only after N consecutive decoded frames differ by less than a grey-scale
-# threshold. `screencap` stays the fallback when no scrcpy frame is available.
+# --- L2: on-demand stable frame + UI hierarchy (2026-11-29) ------------------
+# The permanent 30 fps scrcpy/H.264/ffmpeg stream was REMOVED: it caused a
+# cold-start race (first screenshot always fell back to screencap), 0 decoded
+# frames after HOGP takeover, and a ~100 MiB ffmpeg dependency. Frames are now
+# captured ON DEMAND: `adb exec-out screencap -p` repeatedly until N
+# consecutive 64px grey fingerprints differ by less than the threshold.
+FRAME_CAPTURE_MODE = "on-demand-stable-screencap"
+FRAME_CAPTURE_MAX_SAMPLES = 12   # hard cap per screenshot (never loop forever)
 STABLE_FRAME_DIFF = 1.8         # mean abs 8-bit grey delta on a 64px thumbnail
 STABLE_FRAME_COUNT = 3          # consecutive similar frames required
 STABLE_FRAME_TIMEOUT_S = 4.0    # give up and return the newest frame anyway
@@ -208,27 +211,25 @@ OBSERVATION_STRICT = os.environ.get(
     "ANDROID_AGENT_OBSERVATION_STRICT", "0").strip().lower() in (
         "1", "true", "yes", "on")
 
-# --- scrcpy low-latency video + Unicode clipboard (P1 batch 2) --------------
-# scrcpy-server v3.3.1 with raw_stream=true emits a bare Annex-B H.264
-# elementary stream over `adb forward`; ffmpeg decodes it and we keep only the
-# newest frame, so `screenshot` becomes a memory read instead of a fresh
-# `screencap -p` round trip. See host/scrcpy.py.
+# --- scrcpy CONTROL-ONLY clipboard (P1 batch 2, video removed 2026-11-29) ---
+# The old `raw_stream=true` H.264 + ffmpeg decoder is GONE. Frames are taken
+# on demand (see FRAME_CAPTURE_MODE above). What remains is scrcpy-server
+# v3.3.1 started with video=false audio=false control=true: its ONE control
+# socket carries SET_CLIPBOARD (data only) for paste_text. No video socket,
+# no ffmpeg binary, no frame cache. See host/scrcpy.py.
 SCRCPY_ENABLED = os.environ.get("ANDROID_AGENT_SCRCPY", "1").strip().lower() \
     not in ("0", "false", "no", "off")
 SCRCPY_VERSION = "3.3.1"
 SCRCPY_SERVER_FILE = ROOT / "tools" / "scrcpy" / "scrcpy-server-v3.3.1"
 SCRCPY_DEVICE_JAR = "/data/local/tmp/scrcpy-server.jar"
 SCRCPY_PORT = int(os.environ.get("ANDROID_AGENT_SCRCPY_PORT", "27183"))
-# 0 = no downscale. pointer.py's calibration is in physical pixels, so a
-# scaled frame would silently mis-aim every tap. Verified 1080x2376 on device.
+# 0 = no downscale: the calibration model lives in physical pixels. Kept so
+# `video_status` and p1c-probe can still assert the physical-pixel contract.
 SCRCPY_MAX_SIZE = 0
-SCRCPY_BIT_RATE = int(os.environ.get("ANDROID_AGENT_SCRCPY_BITRATE", "16000000"))
-SCRCPY_MAX_FPS = 30
 # Default OFF: waking the screen is the BLE HID `wake` tool's job, never an
 # adb/scrcpy side effect. Override for a headless bench run.
 SCRCPY_POWER_ON = os.environ.get("ANDROID_AGENT_SCRCPY_POWER_ON", "0").strip().lower() \
     in ("1", "true", "yes", "on")
-SCRCPY_FRAME_MAX_AGE_S = 3.0
 SCRCPY_CONNECT_TIMEOUT_S = 8.0
 SCRCPY_CLIPBOARD_MAX_BYTES = (1 << 18) - 14   # scrcpy MESSAGE_MAX_SIZE - 14
 # Optional server log (e.g. E6 smoke asserts "Device clipboard set"). Unset in

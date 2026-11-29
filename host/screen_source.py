@@ -1,29 +1,31 @@
-"""L2: consume the scrcpy *stream* and return a frame only when the UI is still.
+"""L2: ON-DEMAND stable-frame capture. No ffmpeg, no 30 fps H.264 stream.
 
-Why this exists (2026-11-29 first real-device task):
-  * `ScrcpySession.latest_frame()` was the only consumer of the 30 fps H.264
-    stream. It keeps ONE frame, so `screenshot` is a snapshot of an arbitrary
-    instant -- frequently an animation mid-frame (the "008 swipe transition"
-    misjudgement) or a dim/brightness transition.
-  * `FrameSource.wait_settled()` was a flat 0.18 s sleep, far shorter than a
-    Launcher animation (300-500 ms). No evidence of stillness was collected.
+Why this changed (2026-11-29)
+-----------------------------
+The previous `ScreenSource` read a short fingerprint ring that the *scrcpy
+decoder* filled at 30 fps. That tied "is the UI still?" to a permanent video
+pipeline with a cold-start race, possible 0 decoded frames after a HOGP
+takeover, and an ffmpeg binary dependency.
 
-`ScreenSource` reads the short fingerprint ring kept by ScrcpySession and
-waits for N consecutive frames whose mean absolute grey delta is below a
-threshold. It never blocks forever: on timeout it returns the newest frame
-with `stable=False` plus diagnostics, so the caller can decide. `screencap`
-remains the fallback when no live frame is available, and its frames are fed
-back into the same history.
+Frames are now captured ON DEMAND with `adb exec-out screencap -p`. A short
+burst of consecutive frames is compared by 64px grey fingerprint; the last
+frame is returned only once N consecutive samples are similar (or, on
+timeout, with `stable=false` and the evidence explaining why). This mirrors
+the upstream esp32agent CLI, whose `screenshot` is also "the screen after the
+last action has settled".
 
-Pure host side. Mock/offline callers can inject a `history` provider and a
-`clock`/`sleep` pair, so the whole policy is assertable without adb or BLE.
+Pure host side. Offline callers can inject a `history` provider and a
+`clock`/`sleep` pair, so the whole policy stays assertable without adb/BLE.
 """
 from __future__ import annotations
 
 import asyncio
+import io
 import time
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable, Optional
+
+from PIL import Image
 
 from . import config as C
 from .frame_source import Frame, FrameSource
@@ -43,20 +45,22 @@ class StableFrame:
         d.update({"stable": self.stable, "stabilityReason": self.reason,
                   "meanFrameDelta": round(self.mean_delta, 3),
                   "frameSamples": self.samples,
-                  "settledSeconds": round(self.waited_s, 3)})
+                  "settledSeconds": round(self.waited_s, 3),
+                  "captureMode": C.FRAME_CAPTURE_MODE,
+                  "screenOff": FrameSource.looks_off(self.frame)})
+        if not self.stable:
+            d["warning"] = (
+                "STALE: the screen had not settled when this frame was taken "
+                f"({self.reason}, delta={round(self.mean_delta, 3)}, "
+                f"samples={self.samples}). Wait and screenshot again before "
+                "deciding the next action.")
         return d
 
 
 def mean_abs_delta(a: bytes, b: bytes) -> float:
-    """Mean absolute 8-bit grey difference between two fingerprints.
-
-    Match lengths defensively: a decoder resize or a corrupt frame can change
-    the thumbnail size, in which case we conservatively report a large delta
-    (never claim stability on incomparable frames).
-    """
+    """Mean absolute 8-bit grey difference between two fingerprints."""
     if not a or not b or len(a) != len(b):
         return 255.0
-    # sum over zip is C-level enough for 64x64 = 4096 bytes; no numpy.
     return sum(abs(x - y) for x, y in zip(a, b)) / len(a)
 
 
@@ -72,8 +76,45 @@ def is_stable(history: list[dict], *, count: int, threshold: float) -> tuple[boo
     return all(d < threshold for d in diffs), worst
 
 
+def fingerprint(png: bytes) -> bytes:
+    """Deterministic 64px grey thumbnail of one captured frame."""
+    im = Image.open(io.BytesIO(png)).convert("L")
+    im.thumbnail((64, 64))
+    return im.tobytes()
+
+
+class FrameRing:
+    """On-demand frame fingerprint ring (never fed by a video decoder)."""
+
+    def __init__(self, keep: int = 16) -> None:
+        self._items: list[dict] = []
+        self._keep = keep
+        self._seq = 0
+        self._last: Frame | None = None
+
+    def push(self, frame: Frame) -> None:
+        self._seq += 1
+        self._items.append({"fingerprint": fingerprint(frame.png),
+                            "luma": frame.luma, "at": time.time(),
+                            "seq": self._seq})
+        if len(self._items) > self._keep:
+            self._items.pop(0)
+        self._last = frame
+
+    def history(self) -> list[dict]:
+        return list(self._items)
+
+    def clear(self) -> None:
+        self._items.clear()
+        self._last = None
+
+    @property
+    def last(self) -> Frame | None:
+        return self._last
+
+
 class ScreenSource:
-    """Stable-frame facade over FrameSource + ScrcpySession."""
+    """Stable-frame facade. Actively samples on-demand captures by default."""
 
     def __init__(self, frames: FrameSource, scrcpy: Any = None, *,
                  history: Optional[Callable[[], list[dict]]] = None,
@@ -81,29 +122,39 @@ class ScreenSource:
                  threshold: float = C.STABLE_FRAME_DIFF,
                  timeout_s: float = C.STABLE_FRAME_TIMEOUT_S,
                  poll_s: float = C.STABLE_POLL_S,
+                 max_samples: int = C.FRAME_CAPTURE_MAX_SAMPLES,
                  clock: Callable[[], float] = time.monotonic,
                  sleep: Callable[[float], Awaitable[None]] = asyncio.sleep) -> None:
         self.frames = frames
         self.scrcpy = scrcpy
-        self._history = history or (
-            (lambda: scrcpy.frame_history()) if scrcpy is not None
-            else (lambda: []))
+        # Injected provider = legacy/offline test mode (passive polling).
+        # None = real on-demand mode (this object drives the captures).
+        self._external_history = history
+        self._ring = FrameRing()
+        self._history = history or (lambda: self._ring.history())
         self.count = count
         self.threshold = threshold
         self.timeout_s = timeout_s
         self.poll_s = poll_s
+        self.max_samples = max_samples
         self._clock = clock
         self._sleep = sleep
 
     async def wait_stable(self, timeout_s: float | None = None
                           ) -> tuple[bool, str, float, int, float]:
-        """Poll the frame ring until the UI stops changing.
+        """Settle after an action.
 
-        Returns (stable, reason, mean_delta, samples, waited_s). A fresh
-        action should also invalidate the ring's usefulness: call
-        `mark_action()` right after dispatching an input so a stale pre-action
-        steady state cannot be mistaken for the post-action one.
+        With an injected ``history`` this is passive polling (offline
+        determinism). In the real runtime there is NO video decoder feeding a
+        ring any more, so passive polling would spin forever on an empty
+        history. Delegate to the active on-demand sampler instead: take a short
+        burst of screencaps until the UI is still. Used by DeviceSession
+        between an input and its assertion.
         """
+        if self._external_history is None:
+            sf = await self._sample_stable()
+            return (sf.stable, sf.reason, sf.mean_delta, sf.samples,
+                    sf.waited_s)
         limit = timeout_s if timeout_s is not None else self.timeout_s
         started = self._clock()
         last_delta, samples = 255.0, 0
@@ -115,8 +166,6 @@ class ScreenSource:
             if ok:
                 return True, "stable", last_delta, samples, self._clock() - started
             if samples == 0:
-                # No live stream (mock / scrcpy down / screencap fallback).
-                # Still honour a short fixed settle instead of busy-looping.
                 if self._clock() - started >= min(limit, C.ACTION_SETTLE_S):
                     return (False, "no-frame-history", last_delta, samples,
                             self._clock() - started)
@@ -125,35 +174,63 @@ class ScreenSource:
                         self._clock() - started)
             await self._sleep(self.poll_s)
 
-    def mark_action(self) -> None:
-        """Drop the pre-action steady window so the next capture is honest."""
-        if self.scrcpy is not None and hasattr(self.scrcpy, "clear_history"):
-            self.scrcpy.clear_history()
+    async def _grab(self) -> Frame:
+        """Capture one frame OFF the event loop.
+
+        `FrameSource.capture()` is a synchronous `adb exec-out screencap -p`
+        (~0.5 s each) and a screenshot takes a BURST of them. Running those
+        inline would block the MCP stdio loop for seconds, so even
+        link_status / ping / the background recovery task could not run while
+        a tool was capturing. to_thread keeps the connection responsive.
+        """
+        return await asyncio.to_thread(self.frames.capture)
+
+    async def _sample_stable(self) -> StableFrame:
+        """Actively capture frames until the UI stops changing."""
+        started = self._clock()
+        while True:
+            f = await self._grab()
+            self._ring.push(f)
+            hist = self._ring.history()
+            ok, delta = is_stable(hist, count=self.count,
+                                  threshold=self.threshold)
+            waited = self._clock() - started
+            if ok:
+                return StableFrame(f, True, "stable", delta, len(hist), waited)
+            if waited >= self.timeout_s or len(hist) >= self.max_samples:
+                reason = "unsettled-on-timeout" if waited >= self.timeout_s \
+                    else "sample-limit"
+                return StableFrame(f, False, reason, delta, len(hist), waited)
+            await self._sleep(self.poll_s)
 
     async def capture_stable(self, *, wait: bool = True) -> StableFrame:
         """Wait for stillness, then capture in the physical pixel domain."""
-        if wait:
+        if not wait:
+            f = await self._grab()
+            return StableFrame(f, False, "wait-disabled", 255.0, 0, 0.0)
+        if self._external_history is not None:
+            # Legacy injected-history path: keeps offline probes deterministic.
             stable, reason, delta, samples, waited = await self.wait_stable()
-        else:
-            stable, reason, delta, samples, waited = False, "wait-disabled", 255.0, 0, 0.0
-        f = self.frames.capture()
-        if (f.source != "scrcpy" and not f.mock
-                and self.scrcpy is not None):
-            # Feed the fallback frame into the same ring so consecutive
-            # screencap captures can also be compared.
-            if hasattr(self.scrcpy, "record_frame"):
-                self.scrcpy.record_frame(f.png, f.width, f.height, f.luma)
-        return StableFrame(f, stable, reason, delta, samples, waited)
+            f = await self._grab()
+            self._ring.push(f)
+            return StableFrame(f, stable, reason, delta, samples, waited)
+        return await self._sample_stable()
+
+    def mark_action(self) -> None:
+        """Drop the pre-action steady window so the next capture is honest."""
+        self._ring.clear()
 
     def status(self) -> dict:
         hist = self._history()
         ok, delta = is_stable(hist, count=self.count, threshold=self.threshold)
         return {
+            "captureMode": C.FRAME_CAPTURE_MODE,
             "stableFramesRequired": self.count,
             "deltaThreshold": self.threshold,
             "timeoutS": self.timeout_s,
+            "maxSamples": self.max_samples,
             "historyLength": len(hist),
             "currentlyStable": ok,
             "meanFrameDelta": round(delta, 3),
-            "streamSource": "scrcpy" if self.scrcpy is not None else "none",
+            "streamSource": "none (on-demand screencap)",
         }

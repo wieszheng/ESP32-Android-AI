@@ -79,7 +79,8 @@ class Actions:
     async def device_info(self) -> dict:
         info = self._json((await self._cmd("info")).text)
         diag = self._json((await self._cmd("diag")).text)
-        return {"cmd": "ok", "hid": "paired", "video": "live",
+        return {"cmd": "ok", "hid": "paired",
+                "video": C.FRAME_CAPTURE_MODE,  # on-demand, no live H.264 stream
                 "fw": info.get("fw"), "board": info.get("board"),
                 "diag": diag, "status": dict(self.session.status),
                 "transport": C.TRANSPORT,
