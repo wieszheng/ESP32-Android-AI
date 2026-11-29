@@ -36,6 +36,7 @@ JOBS: list[tuple[str, tuple[str, ...]]] = [
     ("p0-status", ("scripts/p0-status-probe.py",)),
     ("s-handlers", ("scripts/s-handlers-probe.py",)),
     ("d-platform", ("scripts/d-platform-probe.py",)),
+    ("l1l4-architecture", ("scripts/l1l4-probe.py",)),
     ("cli-vectors", ("-m", "host.cli_client", "--vectors",
                      "docs/upstream-cli-vectors.json")),
     ("setup-tools", ("scripts/setup-tools.py", "--offline", "--json")),
@@ -109,3 +110,23 @@ def test_mcp_stdio_clients_decode_utf8() -> None:
         assert idx >= 0, f"{name} no longer starts the daemon"
         assert 'encoding="utf-8"' in text[idx:idx + 400], (
             f"{name} must decode the MCP stdio stream as UTF-8")
+
+
+def test_task_runner_stdio_is_utf8_under_cp1252() -> None:
+    """L4's in-process orchestrator emits Chinese over stdio too.
+
+    `_write_utf8()` writes bytes to sys.stdout.buffer, so a cp1252 locale
+    (Windows CI) must not turn the goal name into UnicodeEncodeError.
+    """
+    env = os.environ.copy()
+    env["ANDROID_AGENT_TRANSPORT"] = "mock"
+    env["ANDROID_AGENT_HOME"] = tempfile.mkdtemp(prefix="androidagent-l1l4-")
+    env["PYTHONPATH"] = str(ROOT) + os.pathsep + env.get("PYTHONPATH", "")
+    env["PYTHONIOENCODING"] = "cp1252"
+    r = subprocess.run(
+        [sys.executable, "-m", "host.task_runner", "--goal", "打开抖音搜索漂白"],
+        cwd=str(ROOT), env=env, capture_output=True, text=True,
+        encoding="utf-8", errors="replace", timeout=180)
+    assert r.returncode == 0, (r.stdout or "")[-1200:] + (r.stderr or "")[-800:]
+    assert '"goal":"打开抖音搜索漂白"' in (r.stdout or ""), \
+        "Chinese goal must survive a cp1252 stdio locale"

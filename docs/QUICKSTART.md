@@ -117,7 +117,7 @@ python -m host                                            # MCP over stdio，28 
 新机器上先跑离线自检，确认 Python 侧没问题再连设备：
 
 ```bash
-python -m pytest -q                 # 18 项，把全部离线 probe 一把跑完
+python -m pytest -q                 # 20 项，把全部离线 probe 一把跑完
 python scripts/p1-probe.py          # 62/62
 python scripts/d-platform-probe.py # 42/42，三平台路径 / 提示守卫
 ```

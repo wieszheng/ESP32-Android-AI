@@ -10,6 +10,37 @@ Version numbers track `host/config.py::SERVER_VERSION` / `pyproject.toml`.
 
 ### Added
 
+- **L1-L4 orchestration architecture (2026-11-29, host-side only, zero
+  firmware / zero 28-tool contract change)**: born from the first real-device
+  task "打开抖音搜索漂白", where the BLE link, calibration (2.86 px), 28 tools,
+  observation TTL and auto-reconnect were all healthy but the host lacked an
+  observe -> decide -> act -> assert loop.
+  - **L1 `host/link_guard.py`**: serialises every CLI write (business commands
+    AND keepalive pings) under one lock, probes only when genuinely idle,
+    half-open retries a missed ping in-process and requires 3 consecutive
+    failed rounds before declaring the link broken. Root cause of the old
+    "link jitter" was a racy 3.0 s unconditional ping on the same GATT
+    characteristic, not the WinRT environment. `link_worker.py` now reports
+    guard state in its `status` event.
+  - **L2 `host/screen_source.py` + `host/ui_hierarchy.py`**: scrcpy is now a
+    *stream* (fingerprint ring); `capture_stable()` waits for N consecutive
+    low-delta frames and honestly flags `stable=false` on timeout/fallback.
+    Read-only `uiautomator dump` + `dumpsys window` supply exact physical-pixel
+    bounds and `mCurrentFocus`, so coordinates are never eyeballed.
+  - **L3 `host/device_session.py`**: one closed loop -- refresh observation
+    immediately before the action, resolve selector -> bounds, dispatch,
+    settle, assert on UI evidence, and `tool_retry()` on link drops.
+  - **L4 `host/task_runner.py`**: goal-driven in-process orchestrator
+    (`python -m host.task_runner --goal/--plan/--interactive`), deliberately
+    NOT a new MCP tool. `done_when` skips satisfied fallbacks. Interactive
+    mode is a single-line JSON step stream with no file bridge.
+  - **UTF-8 on both stdio ends**: read side now uses `sys.stdin.buffer` +
+    explicit UTF-8 decode in daemon / task_runner / link_worker; a cp1252
+    locale used to mangle Chinese UI selectors into `target=None`.
+  - `docs/task-plan-douyin.json` example plan; `device_status` advertises the
+    four layers. Guard `scripts/l1l4-probe.py` (45/45, includes a mock
+    end-to-end goal run); pytest adapter 18 -> 20 (normal + cp1252).
+
 - **D-0 platform declarations + distribution docs**: `pyproject.toml` gains the
   macOS classifier; `.github/workflows/ci.yml` adds `macos-latest` x Py 3.12
   (offline suite only -- real-device BLE dual-central on macOS is still

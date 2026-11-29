@@ -122,6 +122,12 @@ MCP `tools/call(screenshot)` 会把它转成 `{type:"image", data, mimeType}` + 
 ## MCP 层
 
 - 传输：stdio 上的 JSON-RPC 2.0，一行一消息；**stdout 只输出 JSON-RPC，日志全部走 stderr**。
+- **编码：两端都必须是显式 UTF-8 字节，不能依赖 OS locale**。写端
+  `_write_utf8()` 写 `sys.stdout.buffer`；读端 `_read_utf8_line()` 从
+  `sys.stdin.buffer` 读字节再 `.decode("utf-8")`。Windows CI 的 cp1252 曾让
+  中文 UI selector 静默变成乱码并解析成 `target=None`（L4 交互模式踩到）。
+  `daemon.py` / `task_runner.py` / `link_worker.py` 三处读端都已统一，
+  `scripts/l1l4-probe.py` 有静态守卫防止回退成 `sys.stdin.readline`。
 - 方法：`initialize`（`protocolVersion: "2025-06-18"`）、`ping`、`tools/list`、`tools/call`、`resources/list`、`prompts/list`、`logging/setLevel`。
 - 无 `id` 的通知（如 `notifications/initialized`）不回复。
 - 请求按到达顺序串行处理，保证「截图一定跟在它前面的 tap 之后」。

@@ -51,6 +51,11 @@ host/                  单一 Python 电脑侧运行时（P1 + P1-enhanced）
   observations.py      P0-2 截图→动作绑定（60 s TTL / 消费 / 作废 / 分辨率变化）
   capabilities.py      P0-3 能力协商纯数据（按键/修饰键与固件同源）
   daemon.py            MCP JSON-RPC 2.0 over stdio，28 工具（TOOLS + HANDLERS 注册表分发）
+  link_guard.py        L1：串行化所有 CLI 写 + idle 探活 + 半开重试 + 连续失败阈值
+  screen_source.py     L2：消费 scrcpy 连续帧，稳态判定（帧差 / 超时如实标记）
+  ui_hierarchy.py      L2：只读 uiautomator dump 取 bounds + mCurrentFocus 断言
+  device_session.py    L3：观察→bounds→动作→稳态→证据断言→tool_retry 闭环
+  task_runner.py       L4：目标驱动编排入口（--goal / --plan / --interactive）
   __main__.py          python -m host 入口
   README.md            模块说明、运行方式、验证状态
 scripts/               P0 真机取证 + P1/E/G/P0/S 组离线守卫与真机 smoke（全部可复现）
@@ -58,7 +63,8 @@ scripts/               P0 真机取证 + P1/E/G/P0/S 组离线守卫与真机 sm
   doctor.py            C 组：一次性只读体检（含 opt-in 串口 / BLE 探针）
   s-handlers-probe.py  S 组：注册表完整性 + 协议层解耦 + 28 工具全量分发，38/38
   d-platform-probe.py  D 组：三平台 adb 解析 / 提示 / 取证脱敏静态守卫，42/42
-tests/test_probes.py   pytest 适配层：把全部离线 probe 包成 18 个用例
+  l1l4-probe.py        L 组：L1-L4 架构守卫 + mock 端到端目标，45/45
+tests/test_probes.py   pytest 适配层：把全部离线 probe 包成 20 个用例
 .github/workflows/ci.yml Ubuntu/Windows × Py 3.10/3.12 + macOS × Py 3.12 的 lint + 离线回归
 docs/                  协议、P0 实测报告、清单、标定数据、上游协议原文、Agent 规则
 tools/                 截图证据 p0-captures/、adb、scrcpy-server、ffmpeg（多为 gitignore）
@@ -79,7 +85,9 @@ python scripts/e9-hogp-check.py --offline                # E9 HOGP 诊断纯函�
 python scripts/p0-observation-probe.py                   # P0-2 observation 契约，38/38
 python scripts/p0-status-probe.py                        # P0-3 device_status / stop，40/40
 python scripts/s-handlers-probe.py                       # S 级注册表 / 协议层解耦守卫，38/38
-python -m pytest -q                                      # 18 项适配：一把跑完全部离线 probe
+python scripts/d-platform-probe.py                      # D 级三平台守卫，42/42
+python scripts/l1l4-probe.py                            # L1-L4 架构守卫 + mock 端到端，45/45
+python -m pytest -q                                      # 20 项适配：一把跑完全部离线 probe
 python -m ruff check .                                   # 全项目 lint
 python -m host                                           # 启动 MCP server（默认 ble 加密通道）
 
@@ -114,7 +122,7 @@ python -m platformio run -t upload                        # Windows COM7；macOS
 
 ```bash
 python -m pip install -e ".[dev]"          # 运行依赖 + pytest / ruff
-python -m pytest -q                        # 18 项适配：把全部离线 probe 包成 pytest 用例
+python -m pytest -q                        # 20 项适配：把全部离线 probe 包成 pytest 用例
 python -m ruff check .                     # 全项目 lint（E4/E7/E9/F）
 python scripts/setup-tools.py --check      # 校验 adb / scrcpy-server / ffmpeg，默认离线只读
 python scripts/setup-tools.py --download   # 可选：下载 platform-tools + 90 KB scrcpy server
@@ -165,7 +173,7 @@ python scripts/doctor.py --offline --json      # CI 本地自检
 
 对照 `shenlan-ai/esp32-android-agent` 的差距分析，按性价比先做三步，**都不碰固件、不用重新烧录**：
 
-1. **工程基座**：`pyproject.toml`（`>=3.10`、锁上界、`dev` extra、pytest/ruff 配置、`androidagent` 入口）、`LICENSE` / `NOTICE`（MIT + Henry Yuan 署名）、`CHANGELOG.md`、首个 tag `v0.2.0`、`tests/test_probes.py`（当时 14 项，现 18 项 pytest 适配）、`.github/workflows/ci.yml`（Ubuntu/Windows × Py 3.10/3.12 + macOS × Py 3.12，仅离线），并补完 C 组 `scripts/setup-tools.py`（校验/下载 adb / scrcpy-server / ffmpeg）与 `scripts/doctor.py`（只读体检，opt-in 串口 / BLE 探针）。
+1. **工程基座**：`pyproject.toml`（`>=3.10`、锁上界、`dev` extra、pytest/ruff 配置、`androidagent` 入口）、`LICENSE` / `NOTICE`（MIT + Henry Yuan 署名）、`CHANGELOG.md`、首个 tag `v0.2.0`、`tests/test_probes.py`（当时 14 项，现 20 项 pytest 适配）、`.github/workflows/ci.yml`（Ubuntu/Windows × Py 3.10/3.12 + macOS × Py 3.12，仅离线），并补完 C 组 `scripts/setup-tools.py`（校验/下载 adb / scrcpy-server / ffmpeg）与 `scripts/doctor.py`（只读体检，opt-in 串口 / BLE 探针）。
 2. **observation 契约**：`screenshot` 返回 `observationId` + 帧时间/TTL/尺寸；12 个输入工具可带 `observation_id`，过期（60 s）/ 已消费 / 被新截图取代 / 分辨率变化 / 未知 id 一律在 HID 报告发出前拒绝；成功输入消费观察，失败不消费。默认宽松兼容旧调用，`ANDROID_AGENT_OBSERVATION_STRICT=1` 开严格模式；`intent_run` 内部回放跳过绑定。见 `docs/daemon-protocol.md`「Observation 契约」。
 3. **能力协商 + 急停**：新增本地工具 `device_status`（协议/版本/transport、link / video / observation 状态、标定与屏幕快照、`capabilities` 白名单与全部预算）与 `stop`（作废全部观察 + 固件 `reset` 释放按住的 HID 键/按钮，只发 RELEASE、不注入输入、链路保持）。`host/capabilities.py` 的允许按键/修饰键与固件 `command.cpp` 同源，由 `p0-status-probe.py` 静态比对。
 
@@ -191,12 +199,46 @@ python scripts/doctor.py --offline --json      # CI 本地自检
 
 离线守卫 `scripts/d-platform-probe.py`（42/42）断言四支 adb 解析、三平台提示、E9 分类器不变与分发卫生；`pytest -q` **18/18**（正常 + cp1252）。
 
-### 全量回归（2026-11-29 D 级后）
+### 架构 L1-L4（2026-11-29 首次真机任务后，纯 host 侧、零契约变化）
+
+首次真机「打开抖音搜索漂白」没跑通，但**底层链路全绿**（BLE 冷启动、28 工具、
+tap 落点 2.86 px、observation TTL 拒绝、断连自动重连）。问题在 host 侧没有
+「观察 → 决策 → 动作 → 断言」闭环：动作后固定 sleep 0.18 s 就截图（抓到动画
+中间帧）、坐标靠看图目测、工具 `ok` 当成 UI 已响应、每步手搓 JSON 走文件桥、
+且一次 3 s 的 `ping` 超时就把整条 BLE 链路拆掉重建。四层一起补，
+**不改固件、不重新烧录、28 工具契约一字不变、adb 仍只读**：
+
+| 层 | 模块 | 做了什么 |
+|---|---|---|
+| L1 | `host/link_guard.py` | 一把锁串行化所有 CLI 写（含探活），只在真 idle 探活、半开重试、连续 3 轮失败才判断链 |
+| L2 | `host/screen_source.py` / `host/ui_hierarchy.py` | scrcpy 连续帧指纹环 + 稳态判定；只读 `uiautomator dump` 拿精确 bounds 与 `mCurrentFocus`，禁止目测坐标 |
+| L3 | `host/device_session.py` | 动作前刷新观察 → bounds 取点 → 发动作 → 稳态 → 证据断言 → 自动 `tool_retry()` |
+| L4 | `host/task_runner.py` | 目标驱动编排入口，**不是新 MCP 工具**；一次冷启动跑完整个目标 |
+
+```bash
+python -m host.task_runner --goal "打开抖音搜索漂白"       # 内置目标，mock 下 5/5 步通过
+python -m host.task_runner --plan docs/task-plan-douyin.json
+python -m host.task_runner --interactive                  # 一行指令一行结果，无文件桥
+```
+
+`done_when` 让里程碑目标达成即跳过兜底步（文件夹 / 翻页）；`expect` 断言
+focus / node / stable，**工具返回 ok 不等于 UI 响应**。stdio 读写两端都改为
+显式 UTF-8 字节，cp1252 下中文 selector 不再静默乱码。守卫
+`scripts/l1l4-probe.py` **45/45**（含 mock 端到端目标），
+`pytest -q` 18 → **20/20**（正常 + cp1252）。
+**真机复测仍未做**：ColorOS 无抽屉桌面的 selector 要按实际 UI 树调整。
+
+### 全量回归（2026-11-29 L 级后）
 
 | 检查 | 结果 |
 |---|---|
-| `py_compile host/*.py scripts/*.py` | PASS |
-| `python -m pytest -q`（18 项 pytest 适配）/ `python -m ruff check .` | **18/18 · 全绿**（正常与 cp1252 两种 locale） |
+| `python -m ruff check .` / `py_compile` | 全绿 |
+| `python -m pytest -q`（20 项适配，正常 + cp1252） | **20/20 · 全绿** |
+| 14 项离线 probe（含 `l1l4-probe.py` 45/45） | 全部通过 |
+| `python -m host.task_runner --goal` （mock 端到端） | **5/5 步 · ok=true · 1.09 s** |
+| 上游 CLI 黄金向量 | **20/20** |
+
+### 全量回归（2026-11-29 D 级后，历史快照）
 | `p1-probe.py` / `p1b-probe.py` / `p1c-probe.py` / `p0-89-probe.py` | **62/62 · 73/73 · 56/56 · 81/81** |
 | `p0-observation-probe.py` / `p0-status-probe.py` / `s-handlers-probe.py` / `d-platform-probe.py` | **38/38 · 40/40 · 38/38 · 42/42** |
 | `setup-tools.py --check` / `doctor.py --offline --json` | 本地自检 PASS（三项外部二进制齐全） |

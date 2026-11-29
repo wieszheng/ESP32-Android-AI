@@ -27,12 +27,15 @@ python scripts/g-stroke-smoke.py --transport mock    # 离线契约（不连真�
 python scripts/p0-observation-probe.py               # P0-2 observation 契约，38/38
 python scripts/p0-status-probe.py                    # P0-3 device_status / stop，40/40
 python scripts/s-handlers-probe.py                   # S 级注册表 / 协议层解耦守卫，38/38
-python -m pytest -q                                  # 18 项适配：一把跑完全部离线 probe
+python -m pytest -q                                  # 20 项适配：一把跑完全部离线 probe
 python -m ruff check .                               # 全项目 lint（pyproject.toml 配置）
 python scripts/setup-tools.py --check                # 外部二进制只读校验
 python scripts/doctor.py --serial COM7               # C 组只读体检（串口探针 opt-in）
 python scripts/doctor.py --serial /dev/cu.usbserial-0001   # macOS 串口名（Linux /dev/ttyUSB*）
 python scripts/d-platform-probe.py                # D-1 三平台路径 / 提示守卫，42/42
+python scripts/l1l4-probe.py                      # L1-L4 架构守卫 + mock 端到端目标，45/45
+python -m host.task_runner --goal "打开抖音搜索漂白" # L4 目标驱动编排（mock 下 5/5 步）
+python -m host.task_runner --interactive          # L4 单行指令流，无文件桥
 ```
 
 `ANDROID_AGENT_TRANSPORT`：`ble`（默认，`...0010` 加密 CLI）/ `plain`（`...0000` 明文调试，无需 PAIR 窗口）/ `mock`（离线）。
@@ -129,6 +132,7 @@ P0 组新增 / 扩展（2026-11-29，+2 本地工具 → 28，纯 host 侧、未
 - **P0 三步（2026-11-29）**：工程基座 `pyproject.toml` / LICENSE / NOTICE / CHANGELOG / tag `v0.2.0` / pytest 适配 / ruff / CI / C 组 `setup-tools.py` + `doctor.py`（当时 `pytest -q` 14/14、`ruff check .` 全绿、`doctor --offline` PASS；S 级后 17/17）；observation 契约 `p0-observation-probe.py` **38/38**；能力协商与急停 `p0-status-probe.py` **40/40**。**真机 ble 验证**：daemon `ready transport=ble tools=28`、`device_status` `connected=true` / `toolCount=28`、`stop` 发 `reset` 后 `released=true` / `error=null` / `linkConnected=true`。手机 adb 当时不在线（无线拒绝、USB 未接），故 e6 / g-stroke 等依赖手机的 smoke 本轮未重跑；`e9 --transport ble` 的 GATT 发现撞 WinRT 瞬时抖动超时（已按 E9 给出中文建议），与纯 host 侧改动无关。串口 `doctor --serial COM7` 只读探针返回 `1 info => ok {"fw":"0.1.0","board":"esp32-wroom32e"}`。
 - **架构 S 级（2026-11-29，纯 host 侧）**：`s-handlers-probe.py` **38/38**（注册表完整性、派生集合、schema 注入、协议层解耦的源码静态断言、`format_tool_content` 纯函数、mock 下 28 个工具全量分发）；`pytest -q` 当时 **17/17**（正常与 cp1252 两种 locale；D 级后 18/18）、`ruff check .` 全绿。28 工具契约、observation / history / intent 回放语义逐项保持；根 `AGENTS.md` 把踩坑铁律搬进仓库。未改固件、未重新烧录。
 - **D 级（2026-11-29，跨平台收口）**：`d-platform-probe.py` **42/42**（adb 解析四支、三平台 ffmpeg / adb / 串口 / BLE 提示、E9 分类器不变、pyproject / CI / QUICKSTART 静态断言、取证文件脱敏）；`pytest -q` **18/18**（正常与 cp1252 两种 locale）、`ruff check .` 全绿。CI 新增 `macos-latest` × Py 3.12 只跑离线套件；Windows 的 `C.ADB` 仍指向原有 `adb.exe`，`setup-tools --check` / `doctor --offline` 三项外部二进制全 ok。未改固件、未重新烧录。
+- **L1-L4 编排架构（2026-11-29 首次真机任务后，纯 host 侧）**：`link_guard.py`（串行化 CLI 写 + idle 探活 + 半开重试，修掉 3 s ping 误判断链）、`screen_source.py`（scrcpy 连续帧稳态判定）、`ui_hierarchy.py`（只读 bounds / focus）、`device_session.py`（观察→动作→断言→重试闭环）、`task_runner.py`（目标驱动入口，非 MCP 工具）。`scripts/l1l4-probe.py` **45/45**（含 mock 端到端 5/5 步），`pytest -q` **20/20**（正常 + cp1252）；stdio 读写两端显式 UTF-8。**28 工具契约不变、未改固件、未重新烧录**；真机复测待做。
 - 全量 P0 回归见 `docs/regression-2026-11-28.md`。
 
 ## 后续

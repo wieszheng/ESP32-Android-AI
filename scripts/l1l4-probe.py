@@ -1,0 +1,298 @@
+"""L1-L4 offline architecture probe (mock transport, no adb / no BLE).
+
+Covers the four layers added after the first real-device task (2026-11-29):
+  L1 LinkGuard      -- serialised writes, idle-only probes, half-open retry,
+                       consecutive-failure threshold, no false tear-down.
+  L2 ScreenSource   -- stable frame detection on a frame *stream*, timeout
+                       fallback, UI hierarchy bounds in physical pixels.
+  L3 DeviceSession  -- fresh observation per step, bounds-derived targets,
+                       evidence assertions, link-drop retry.
+  L4 TaskRunner     -- goal -> milestones -> done_when, one process, no JSON
+                       bridge; the douyin goal runs end to end.
+
+Run: python scripts/l1l4-probe.py   (also in tests/test_probes.py)
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+os.environ["ANDROID_AGENT_TRANSPORT"] = "mock"
+os.environ.setdefault("ANDROID_AGENT_HOME", tempfile.mkdtemp(prefix="l1l4-"))
+
+from host import config as C                      # noqa: E402
+from host import daemon as D                      # noqa: E402
+from host import resilience as R                  # noqa: E402
+from host.device_session import DeviceSession     # noqa: E402
+from host.frame_source import FrameSource         # noqa: E402
+from host.link_guard import LinkGuard             # noqa: E402
+from host.screen_source import (ScreenSource, is_stable,  # noqa: E402
+                                mean_abs_delta)
+from host.ui_hierarchy import UiHierarchy         # noqa: E402
+
+CHECKS: list[tuple[str, bool, str]] = []
+
+
+def ck(name: str, ok: bool, detail: str = "") -> None:
+    CHECKS.append((name, bool(ok), detail))
+
+
+# --- L1: link guard ----------------------------------------------------------
+async def l1() -> None:
+    log: list[tuple[str, float]] = []
+
+    async def flaky(cmd: str, timeout: float) -> str:
+        log.append((cmd, timeout))
+        if cmd == "ping" and sum(1 for c, _ in log if c == "ping") == 1:
+            raise TimeoutError("one missed ping")
+        return "ok"
+
+    g = LinkGuard(flaky, idle_s=0.0, halfopen_s=0.0, retry_s=0.0, fails=3)
+    await g.command("click", C.COMMAND_TIMEOUT_S)
+    ck("L1 business command marked as activity",
+       g.status()["idleS"] < 0.01 or g.inflight == 0, str(g.status()))
+    r = await g.probe_idle()
+    ck("L1 single missed ping recovered by half-open retry",
+       r is None and g.failures == 0 and g.probes == 2, f"{r} {g.probes}")
+
+    async def dead(cmd: str, timeout: float) -> str:
+        raise TimeoutError("no reply")
+
+    g2 = LinkGuard(dead, idle_s=0.0, halfopen_s=0.0, retry_s=0.0, fails=3)
+    reasons = [await g2.probe_idle() for _ in range(3)]
+    ck("L1 needs 3 consecutive failed rounds before broken",
+       reasons[:2] == [None, None] and reasons[2] is not None
+       and "consecutive" in str(reasons[2]), str(reasons))
+
+    async def slow(cmd: str, timeout: float) -> str:
+        await asyncio.sleep(0.15)
+        return "ok"
+
+    g3 = LinkGuard(slow, idle_s=0.0, halfopen_s=0.0, retry_s=0.0)
+    task = asyncio.create_task(g3.command("swipe", 8.0))
+    await asyncio.sleep(0.02)
+    ck("L1 busy link is never probed",
+       await g3.probe_idle() is None and g3.inflight == 1, str(g3.status()))
+    await task
+    ck("L1 all writes share one lock", "serialised" in g.status()
+       and g.status()["serialised"] is True)
+
+    # Static: the racy watchdog is gone from production.
+    src = (ROOT / "host" / "link_worker.py").read_text(encoding="utf-8")
+    ck("L1 old unconditional 3.0 s ping removed",
+       'timeout=3.0' not in src and 'LinkGuard' in src)
+    ck("L1 worker command path goes through guard",
+       "guard.command(cmd" in src and "guard.run_watchdog" in src)
+    ck("L1 guard status is reported in worker status event",
+       '"linkGuard": guard.status()' in src)
+    ck("L1 P0-8 replay policy still False", R.REPLAY is False)
+
+
+# --- L2: stable frame + bounds ----------------------------------------------
+async def l2() -> None:
+    still = bytes([120]) * 4096
+    moving = bytes([120, 200]) * 2048
+    ck("L2 animation frames differ", mean_abs_delta(moving, still) > 20)
+    ck("L2 identical frames have zero delta", mean_abs_delta(still, still) == 0.0)
+    ck("L2 mismatched sizes never claim stability",
+       mean_abs_delta(still, still[:10]) == 255.0)
+
+    hist = [{"fingerprint": moving}] * 2 + [{"fingerprint": still}] * 3
+    ok, worst = is_stable(hist, count=C.STABLE_FRAME_COUNT,
+                          threshold=C.STABLE_FRAME_DIFF)
+    ck("L2 stable after N consecutive similar frames", ok and worst == 0.0)
+    alternating = [{"fingerprint": moving if i % 2 == 0 else still}
+                   for i in range(6)]
+    ok2, worst2 = is_stable(alternating, count=3, threshold=1.8)
+    ck("L2 ongoing animation is never reported as stable",
+       not ok2 and worst2 > 20, f"ok={ok2} worst={worst2}")
+    ck("L2 insufficient history is unstable",
+       not is_stable(hist[:2], count=3, threshold=1.8)[0])
+
+    sc = ScreenSource(FrameSource(mock=True), history=lambda: hist,
+                      count=3, threshold=1.8, timeout_s=0.2, poll_s=0.01)
+    sf = await sc.capture_stable()
+    ck("L2 capture_stable returns a stable frame",
+       sf.stable and sf.reason == "stable" and sf.frame.width == C.SCREEN_W
+       and sf.frame.height == C.SCREEN_H, str(sf.as_dict())[:200])
+    ck("L2 StableFrame carries evidence metadata",
+       {"stable", "stabilityReason", "meanFrameDelta", "frameSamples"}
+       .issubset(sf.as_dict()))
+
+    sc2 = ScreenSource(FrameSource(mock=True), history=lambda: [],
+                       timeout_s=0.01, poll_s=0.001)
+    sf2 = await sc2.capture_stable()
+    ck("L2 no stream -> honest unstable + reason",
+       not sf2.stable and sf2.reason == "no-frame-history", sf2.reason)
+
+    ui = UiHierarchy(mock=True)
+    ck("L2 selectors yield exact physical-pixel centers",
+       ui.center_of({"text": "抖音"}) == (390, 980)
+       and ui.center_of({"text": "搜索"}) == (500, 230))
+    ck("L2 missing selector returns None (no eyeball fallback)",
+       ui.center_of({"text": "不存在"}) is None)
+    ck("L2 focus is readable for assertions",
+       "launcher" in ui.focus()["raw"])
+    ui.apply_action("tap", {"x": 390, "y": 980})
+    ck("L2 action changes mock UI state (evidence, not ok=True)",
+       "aweme" in ui.focus()["raw"])
+
+    scrcpy_src = (ROOT / "host" / "scrcpy.py").read_text(encoding="utf-8")
+    ck("L2 scrcpy keeps a fingerprint ring, latest_frame unchanged",
+       "_fp_history" in scrcpy_src and "def latest_frame" in scrcpy_src
+       and "def frame_history" in scrcpy_src)
+    ck("L2 uiautomator is read-only (no input injection)",
+       "exec-out\", \"uiautomator\"" in
+       (ROOT / "host" / "ui_hierarchy.py").read_text(encoding="utf-8")
+       and "shell input" not in
+       (ROOT / "host" / "ui_hierarchy.py").read_text(encoding="utf-8"))
+
+
+# --- L3: DeviceSession -------------------------------------------------------
+async def l3() -> None:
+    rt = D.Runtime()
+    await rt.start()
+    try:
+        sess = rt.device_session
+        ck("L3 Runtime wires ScreenSource + UiHierarchy + DeviceSession",
+           sess is not None and isinstance(sess.screen, ScreenSource)
+           and isinstance(sess.ui, UiHierarchy))
+        ck("L3 device_status advertises the orchestration layers",
+           "orchestration" in rt._device_status()
+           and rt._device_status()["orchestration"]["layers"][0]
+           == "L1-link-guard")
+
+        r = await sess.step({
+            "action": "tap", "target": {"text": "抖音"},
+            "expect": [{"type": "focus_contains", "value": "aweme"}]})
+        a = r["attempts"][-1]
+        ck("L3 one step = observe + bounds + act + assert",
+           r["ok"] and a["targetPx"] == [390, 980]
+           and a["assertion"]["ok"] is True, str(a)[:250])
+        ck("L3 observation refreshed immediately before the action",
+           a["observation"]["observationId"].startswith("obs-")
+           and a["observation"]["stable"] is True)
+        ck("L3 tool ok alone is NOT success (assertion is the judge)",
+           a["toolStatus"] == "ok" and "assertion" in a)
+
+        # Explicit coordinates still validated in the physical domain.
+        try:
+            sess.resolve({"x": 99999, "y": 1})
+            ck("L3 out-of-domain xy rejected", False, "no exception")
+        except ValueError:
+            ck("L3 out-of-domain xy rejected", True)
+
+        # A failed assertion is a failed step, not a silent pass.
+        bad = await sess.step({
+            "action": "tap", "target": {"text": "搜索"},
+            "expect": [{"type": "focus_contains", "value": "nonexistent-pkg"}]})
+        ck("L3 unmet expectation fails the step",
+           not bad["ok"] and "assertion" in bad["attempts"][-1])
+
+        # Link-drop retry: injected dispatcher fails once, then recovers.
+        calls = {"n": 0}
+
+        async def flaky_call(name: str, args: dict) -> dict:
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise RuntimeError("link broken: command NOT replayed -- retry")
+            return {"status": "ok", "data": {}}
+
+        s2 = DeviceSession(flaky_call, rt.observations,
+                           sess.screen, UiHierarchy(mock=True),
+                           lambda: {"connected": True},
+                           retry_max=3, retry_backoff_s=0.0)
+        r2 = await s2.step({"action": "tap", "target": {"text": "抖音"},
+                            "expect": [{"type": "always"}]})
+        ck("L3 link drop triggers tool_retry and a fresh observation",
+           r2["ok"] and calls["n"] == 2
+           and r2["attempts"][0].get("linkRetry") is True, str(r2)[:250])
+    finally:
+        await rt.close()
+
+
+# --- L4: TaskRunner ----------------------------------------------------------
+def l4() -> None:
+    env = os.environ.copy()
+    env["ANDROID_AGENT_TRANSPORT"] = "mock"
+    env["ANDROID_AGENT_HOME"] = tempfile.mkdtemp(prefix="l1l4-run-")
+    env["PYTHONPATH"] = str(ROOT) + os.pathsep + env.get("PYTHONPATH", "")
+    r = subprocess.run(
+        [sys.executable, "-m", "host.task_runner", "--goal", "打开抖音搜索漂白"],
+        cwd=str(ROOT), env=env, capture_output=True, text=True,
+        encoding="utf-8", errors="replace", timeout=120)
+    ck("L4 task_runner exits 0", r.returncode == 0,
+       (r.stdout or "")[-300:] + (r.stderr or "")[-300:])
+    events = [json.loads(l) for l in (r.stdout or "").splitlines() if l.strip()]
+    done = next((e for e in events if e.get("event") == "done"), None)
+    ck("L4 goal completes end to end", done is not None and done["ok"] is True,
+       str(done)[:300])
+    if done:
+        ck("L4 all steps passed with assertions",
+           done["passed"] == done["steps"] and done["steps"] == 5,
+           f"{done['passed']}/{done['steps']}")
+        ck("L4 done_when skips satisfied fallbacks",
+           any(e.get("event") == "milestone_satisfied" for e in events))
+        ck("L4 targets come from bounds, not eyeballing",
+           [a.get("targetPx") for res in done["results"]
+            for a in res["attempts"][-1:]][1] == [390, 980])
+        ck("L4 no JSON file bridge involved",
+           "cmd/" not in (r.stdout or "") and "out/" not in (r.stdout or ""))
+
+    # Interactive: one line in, one result out.
+    inp = ('{"op":"step","step":{"action":"tap","target":{"text":"抖音"},'
+           '"expect":[{"type":"focus_contains","value":"aweme"}]}}\n'
+           '{"op":"stop"}\n')
+    r2 = subprocess.run(
+        [sys.executable, "-m", "host.task_runner", "--interactive"],
+        cwd=str(ROOT), env=env, input=inp, capture_output=True, text=True,
+        encoding="utf-8", errors="replace", timeout=120)
+    lines = [json.loads(l) for l in (r2.stdout or "").splitlines() if l.strip()]
+    ck("L4 interactive is a single-process step stream",
+       any(e.get("event") == "ready" for e in lines)
+       and any(e.get("event") == "step_result" and e.get("ok") for e in lines),
+       str(lines)[:300])
+
+    # 28-tool contract unchanged.
+    ck("L4 28-tool MCP contract unchanged", len(D.TOOLS) == 28
+       and len(D.HANDLERS) == 28)
+    ck("L4 no new MCP tool for orchestration",
+       not any(t["name"] in ("task_run", "task_runner") for t in D.TOOLS))
+    ck("L4 firmware untouched",
+       not (ROOT / "firmware" / "src" / "link_guard.cpp").exists())
+
+    # UTF-8 must be explicit on BOTH stdio ends. A locale-decoded stdin turns
+    # a Chinese UI selector into mojibake and silently resolves to None.
+    for name in ("daemon.py", "task_runner.py", "link_worker.py"):
+        src = (ROOT / "host" / name).read_text(encoding="utf-8")
+        ck(f"L4 {name} reads stdin as UTF-8 bytes",
+           "run_in_executor(None, sys.stdin.readline)" not in src
+           and (".decode(\"utf-8\"" in src or "read_utf8_line" in src))
+
+
+async def amain() -> None:
+    await l1()
+    await l2()
+    await l3()
+    l4()
+
+
+def main() -> int:
+    asyncio.run(amain())
+    failed = [n for n, ok, _ in CHECKS if not ok]
+    for n, ok, d in CHECKS:
+        if not ok:
+            print(f"FAIL {n}: {d}")
+    print(f"{len(CHECKS) - len(failed)}/{len(CHECKS)} L1-L4 assertions passed")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
