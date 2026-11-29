@@ -1,19 +1,22 @@
 #!/usr/bin/env python3
-"""C group (1/2): verify / install the three external binaries.
+"""C group (1/2): verify / install the two REQUIRED external binaries.
 
-`host/` is pure Python, but low-latency frames and Chinese input need three
-binaries that are deliberately NOT committed (see .gitignore):
+`host/` is pure Python. Since the H.264/ffmpeg video stream was REMOVED
+(2026-11-29), frames are captured on demand with `adb exec-out screencap -p`.
+Only two binaries are needed at runtime, deliberately NOT committed:
 
   * adb                      tools/platform-tools/adb[.exe] (platform-specific)
   * scrcpy-server-v3.3.1     tools/scrcpy/scrcpy-server-v3.3.1
-  * ffmpeg (static build)    tools/ffmpeg/ffmpeg[.exe]
+                              (CONTROL-ONLY clipboard channel for paste_text)
+
+ffmpeg is NO LONGER a runtime dependency: `find_ffmpeg()` is a no-op shim that
+always returns None. `ffmpeg_hint()` / `check_ffmpeg()` / `--ffmpeg-url` are
+kept only as optional legacy helpers for anyone who still wants a decoder for
+other tooling; `check_all()` deliberately does NOT require them.
 
 Default `--check` is OFFLINE and read-only: it reports what exists, validates
-`adb version` / `ffmpeg -version`, and gives Chinese fix-up hints. `--download`
-is the only mode that touches the network, and even then it downloads only
-platform-tools + the 90 KB scrcpy server; ffmpeg is a ~100 MB static build with
-build/licence choices, so we print a platform-specific hint instead (or accept
-`--ffmpeg-url`).
+`adb version`, and gives Chinese fix-up hints. `--download` is the only mode
+that touches the network (platform-tools + the 90 KB scrcpy server).
 
     python scripts/setup-tools.py --check
     python scripts/setup-tools.py --check --json
@@ -135,6 +138,11 @@ def check_scrcpy_server() -> Check:
 
 
 def check_ffmpeg() -> Check:
+    """OPTIONAL legacy helper. ffmpeg is NOT required by the runtime any more.
+
+    `find_ffmpeg()` is a compatibility shim that always returns None, so this
+    reports "not-required" instead of "missing" and never fails `--check`.
+    """
     try:
         from host.scrcpy import find_ffmpeg
         exe = find_ffmpeg()
@@ -142,7 +150,9 @@ def check_ffmpeg() -> Check:
         return Check("ffmpeg", "invalid", f"find_ffmpeg: {type(e).__name__}: {e}",
                      ffmpeg_hint())
     if not exe:
-        return Check("ffmpeg", "missing", "find_ffmpeg() returned None", ffmpeg_hint())
+        return Check("ffmpeg", "skipped",
+                     "not required: frames are on-demand screencap (no ffmpeg)",
+                     "")
     try:
         line = _first_line(_run(str(exe), "-version").stdout)
         if "ffmpeg version" not in line.lower():

@@ -97,7 +97,8 @@ async def main() -> None:
     r = await rpc(srv, 10, "tools/call", {"name": "device_info", "arguments": {}})
     info = text_of(r)
     ck("device_info hid paired", info["hid"] == "paired")
-    ck("device_info video live", info["video"] == "live")
+    ck("device_info reports on-demand capture (no live video stream)",
+       info["video"] == "on-demand-stable-screencap", str(info["video"]))
     ck("device_info fw", info["fw"] == "0.1.0")
 
     r = await rpc(srv, 11, "tools/call", {"name": "screenshot", "arguments": {}})

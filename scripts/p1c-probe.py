@@ -3,7 +3,10 @@
 
 Covers the two remaining host-side items:
 
-  1. scrcpy low-latency frame source (host/scrcpy.py + frame_source.py)
+  1. scrcpy CONTROL-ONLY clipboard channel (host/scrcpy.py + frame_source.py).
+     The H.264/ffmpeg video stream was removed; frames are on-demand
+     screencap. FrameSource's legacy "prefer a fresh live frame" branch is
+     still asserted as a pure guard (it now always falls back).
   2. Unicode input: SET_CLIPBOARD wire format + BLE HID Ctrl+V (paste_text)
 
 Also re-checks the P0-9 boundary layer on the new path and the MCP tool
@@ -79,8 +82,8 @@ def config_checks() -> None:
     ck("key_combo accepts ctrl+v", V.key_combo("ctrl+v") == "ctrl+v")
     ck("power_on default off (wake is BLE HID's job)", C.SCRCPY_POWER_ON is False,
        str(C.SCRCPY_POWER_ON))
-    ck("find_ffmpeg returns a string or None",
-       SC.find_ffmpeg() is None or isinstance(SC.find_ffmpeg(), str))
+    ck("ffmpeg is NOT a runtime dependency (find_ffmpeg is a no-op shim)",
+       SC.find_ffmpeg() is None)
 
 
 # --- SET_CLIPBOARD wire format -----------------------------------------------
@@ -235,7 +238,12 @@ async def daemon_checks() -> None:
     vs = text_of(r)
     ck("video_status no error", not r["result"].get("isError"), str(vs))
     ck("video_status mock", vs.get("mock") is True)
-    ck("video_status rawStream true", vs.get("rawStream") is True)
+    ck("video_status reports NO H.264 video stream",
+       vs.get("video") is False and vs.get("videoStream") is False)
+    ck("video_status reports NO ffmpeg dependency", vs.get("ffmpeg") is None)
+    ck("video_status exposes the on-demand capture mode",
+       vs.get("mode") == C.FRAME_CAPTURE_MODE
+       and vs.get("captureMode") == C.FRAME_CAPTURE_MODE, str(vs.get("mode")))
     ck("video_status cleanup=false (jar kept)", vs.get("cleanup") is False)
     ck("video_status maxSize=0", vs.get("maxSize") == 0)
 

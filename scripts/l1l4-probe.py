@@ -3,7 +3,8 @@
 Covers the four layers added after the first real-device task (2026-11-29):
   L1 LinkGuard      -- serialised writes, idle-only probes, half-open retry,
                        consecutive-failure threshold, no false tear-down.
-  L2 ScreenSource   -- stable frame detection on a frame *stream*, timeout
+  L2 ScreenSource   -- ON-DEMAND stable-frame capture (short screencap burst +
+                       64px fingerprint ring, no ffmpeg/video stream), timeout
                        fallback, UI hierarchy bounds in physical pixels.
   L3 DeviceSession  -- fresh observation per step, bounds-derived targets,
                        evidence assertions, link-drop retry.
@@ -191,10 +192,26 @@ async def l2() -> None:
        by_desc == (700, 980) and by_text == (700, 980)
        and by_desc != (786, 1006), f"desc={by_desc} text={by_text}")
 
+    # The permanent H.264/ffmpeg decoder was REMOVED. The fingerprint ring
+    # now lives in ScreenSource (on-demand captures), not in scrcpy.py.
     scrcpy_src = (ROOT / "host" / "scrcpy.py").read_text(encoding="utf-8")
-    ck("L2 scrcpy keeps a fingerprint ring, latest_frame unchanged",
-       "_fp_history" in scrcpy_src and "def latest_frame" in scrcpy_src
-       and "def frame_history" in scrcpy_src)
+    ffmpeg_shim = scrcpy_src.split("def find_ffmpeg")[1].split(
+        "class ScrcpySession")[0]
+    ck("L2 scrcpy is control-only (no ffmpeg / H.264 / decoder)",
+       '"video=false", "audio=false"' in scrcpy_src
+       and "def latest_frame" in scrcpy_src
+       and "_fp_history" not in scrcpy_src
+       and "def frame_history" not in scrcpy_src
+       and "def record_frame" not in scrcpy_src
+       and "def _accept" not in scrcpy_src
+       and "return None" in ffmpeg_shim)
+    ss_src = (ROOT / "host" / "screen_source.py").read_text(encoding="utf-8")
+    ck("L2 ScreenSource drives on-demand captures off the event loop",
+       "class FrameRing" in ss_src and "def _sample_stable" in ss_src
+       and "to_thread" in ss_src and "FRAME_CAPTURE_MAX_SAMPLES" in
+       (ROOT / "host" / "config.py").read_text(encoding="utf-8"))
+    ck("L2 capture mode is on-demand stable screencap",
+       C.FRAME_CAPTURE_MODE == "on-demand-stable-screencap")
     ck("L2 uiautomator is read-only (no input injection)",
        "exec-out\", \"uiautomator\"" in
        (ROOT / "host" / "ui_hierarchy.py").read_text(encoding="utf-8")

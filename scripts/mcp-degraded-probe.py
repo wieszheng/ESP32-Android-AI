@@ -21,6 +21,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from host import resilience as R  # noqa: E402
+from host import diagnostics as DG  # noqa: E402
+from host import config as C  # noqa: E402
 from host.session import CommandError  # noqa: E402
 
 _results: list[tuple[str, bool, str]] = []
@@ -28,7 +30,20 @@ _results: list[tuple[str, bool, str]] = []
 
 def ck(name: str, ok: bool, detail: str = "") -> None:
     _results.append((name, bool(ok), detail))
-    print(f"[{'PASS' if ok else 'FAIL'}] {name}" + (f" -- {detail}" if detail else ""))
+    # Actionable errors carry Chinese hints. On a cp1252 Windows CI runner a
+    # bare print() raises UnicodeEncodeError and hides the real verdict. Pin
+    # UTF-8 for our own report stream (the MCP wire is already UTF-8 bytes).
+    _out(f"[{'PASS' if ok else 'FAIL'}] {name}"
+         + (f" -- {detail}" if detail else ""))
+
+
+def _out(line: str) -> None:
+    buf = getattr(sys.stdout, "buffer", None)
+    if buf is not None:
+        buf.write((line + "\n").encode("utf-8"))
+        buf.flush()
+    else:
+        print(line)
 
 
 class OfflineBackend:
@@ -125,6 +140,51 @@ async def probe_degraded() -> None:
                 bad.append(path.name)
     ck("every host subprocess.run pins stdin=DEVNULL", not bad,
        ",".join(sorted(set(bad))))
+
+    # 6. FOREVER recovery: a board that comes back minutes later must be
+    # reconnected without a human restart. This was the "MCP connected but
+    # board offline" bug the user called severe.
+    ck("recovery policy is FOREVER (no reconnect exhausted)",
+       R.RECOVERY_FOREVER is True and C.SESSION_RECOVERY_TIMEOUT_S >= 90.0)
+    ck("tool calls never pay the WinRT/ACL cooldown",
+       R.TOOL_CALL_RECOVERY_WAIT_S == 0.0)
+    ck("real worker is never reopened on a tool call",
+       R.WorkerBackend.instant_reconnect is False
+       and R.InProcessBackend.instant_reconnect is True)
+    ck("background recovery delay is capped",
+       R._recovery_delay(99, R.LINK_RELEASE_S) == R.RECOVERY_MAX_DELAY_S)
+
+    # 7. Actionable diagnosis: an offline board must yield a code + a concrete
+    # action instead of a bare "link down" string.
+    d = DG.classify("link worker ready failed: TimeoutError")
+    ck("cold-start error classified as worker_cold_start",
+       d["code"] == "worker_cold_start" and d["retryable"] is True
+       and bool(d["action"]) and bool(d["hint"]), str(d))
+    ck("HOGP takeover error classified with a forget action",
+       DG.classify("BTHPORT cached standard HID")["code"] == "hogp_takeover")
+    ck("unknown error keeps raw text and a safe fallback action",
+       DG.classify("mystery")["code"] == "unknown"
+       and DG.classify("mystery")["error"] == "mystery")
+    ck("decorate() produces a code-tagged actionable string",
+       "[worker_cold_start]" in DG.decorate("link down")
+       or "[link_broken]" in DG.decorate("link down"))
+    ck("degraded link_state exposes diagnosis + recovery phase",
+       "diagnosis" in st and "phase" in st
+       and st["policy"]["cooldown_paid_on_tool_calls"] is False,
+       str(st.get("diagnosis"))[:120])
+
+    # 8. initialize.instructions carries the observe->act->confirm loop, and
+    # the MCP screenshot handler exposes L2 stable-frame evidence.
+    ck("initialize instructions embed the agent loop",
+       "device_status -> screenshot" in DG.instructions()
+       and "observation_id" in DG.instructions()
+       and "stable=false" in DG.instructions())
+    ck("initialize result carries instructions",
+       '"instructions": DG.instructions()' in dm)
+    ck("screenshot handler uses ScreenSource.capture_stable",
+       "rt.screen.capture_stable(wait=wait)" in dm)
+    ck("tools/call errors attach a machine-readable diagnosis",
+       '{"diagnosis": diag}' in dm)
 
 
 def main() -> int:

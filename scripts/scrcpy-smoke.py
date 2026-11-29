@@ -1,5 +1,19 @@
 #!/usr/bin/env python3
-"""Real-device smoke test for the scrcpy low-latency video + Unicode clipboard.
+"""LEGACY real-device smoke for the OLD scrcpy H.264/ffmpeg video stream.
+
+.. warning:: DO NOT RUN against the current runtime.
+
+The permanent video stream was REMOVED on 2026-11-29. `host/scrcpy.py` is now
+a CONTROL-ONLY clipboard channel (video=false audio=false control=true):
+`latest_frame()` returns None, `status()["frames"]` is 0, and `find_ffmpeg()`
+returns None. Frames come from on-demand `adb exec-out screencap -p` via
+`host/screen_source.py`. The assertions below (ffmpeg resolves, decoded frames,
+memory-read capture) describe the retired pipeline and will fail by design.
+
+Kept as a historical protocol record. For the current on-demand contract use
+`scripts/mcp-client-smoke.py --live-loop` and `scripts/e6-tools-smoke.py`.
+
+Original description follows.
 
 Brings up host.scrcpy.ScrcpySession directly (no BLE, no daemon), so it can be
 run independently of firmware work. Verifies:

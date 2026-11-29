@@ -103,6 +103,16 @@ ck("non-Windows ffmpeg hint has no Windows-only advice",
    "gyan.dev" not in ST.ffmpeg_hint("Darwin")
    and "gyan.dev" not in ST.ffmpeg_hint("Linux"))
 ck("default ffmpeg_hint is non-empty", len(ST.ffmpeg_hint()) > 10)
+# ffmpeg is NO LONGER a runtime dependency (H.264 decoder removed). The
+# optional helper must report "skipped", never "missing"/"invalid", so a
+# strict `--check` never fails just because no decoder binary is installed.
+ck("ffmpeg is optional (check_ffmpeg reports skipped)",
+   ST.check_ffmpeg().status == "skipped"
+   and "not required" in ST.check_ffmpeg().detail)
+ck("check_all keeps the optional ffmpeg check but never requires it",
+   "check_ffmpeg()" in src("scripts/setup-tools.py")
+   and all(c.name != "ffmpeg" or c.status == "skipped"
+           for c in ST.check_all()))
 _hint = ST.adb_hint()
 _win = os.name == "nt"
 ck("adb_hint matches the host platform",

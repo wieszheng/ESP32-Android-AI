@@ -270,6 +270,11 @@ def main() -> int:
            json.dumps(res.get("capabilities"), ensure_ascii=False))
         ck("initialize.serverInfo", bool((res.get("serverInfo") or {}).get("name")),
            json.dumps(res.get("serverInfo"), ensure_ascii=False))
+        instr = res.get("instructions") or ""
+        ck("initialize.instructions embeds the agent loop",
+           "device_status -> screenshot" in instr
+           and "observation_id" in instr and "stable=false" in instr,
+           instr[:120])
 
         # A notification has no id and MUST NOT produce a reply. Send it, then
         # ping; any id-less frame seen while waiting for ping is a protocol bug.
@@ -363,13 +368,21 @@ def run_offline_tools(client: McpClient, ck, notes) -> None:
     ck("screenshot image mimeType is png",
        any(p.get("mimeType") == "image/png"
            for p in (shot.get("result") or {}).get("content") or []), "")
-    # L2 stable-frame evidence is built into ScreenSource but the MCP
-    # `screenshot` handler still goes through Actions.screenshot(). Report the
-    # gap without failing the offline regression: it is a known finding.
-    stable_keys = [k for k in meta if "stable" in k.lower() or "delta" in k.lower()]
+    # L2 stable-frame evidence MUST be exposed over MCP now. The handler used
+    # to bypass ScreenSource.capture_stable() (a known gap); it is fixed, so
+    # assert the contract instead of only reporting it in a note.
+    ck("screenshot exposes stable-frame evidence over MCP",
+       "stable" in meta and "stabilityReason" in meta
+       and "frameSamples" in meta and "captureMode" in meta,
+       str([k for k in meta if "stable" in k.lower() or "delta" in k.lower()]))
+    ck("screenshot captureMode is on-demand stable screencap",
+       meta.get("captureMode") == "on-demand-stable-screencap",
+       str(meta.get("captureMode")))
     notes.append("screenshot stable-frame evidence: "
-                 + (f"present {stable_keys}" if stable_keys
-                    else "ABSENT (MCP handler bypasses ScreenSource.capture_stable)"))
+                 + json.dumps({k: meta.get(k) for k in
+                               ("stable", "stabilityReason", "meanFrameDelta",
+                                "frameSamples", "settledSeconds")},
+                              ensure_ascii=False))
 
     obs_id = meta.get("observationId")
     tap = client.call("tap", {"x": 300, "y": 500, "observation_id": obs_id})
@@ -395,51 +408,49 @@ def run_offline_tools(client: McpClient, ck, notes) -> None:
 
 
 def run_live_loop(client: McpClient, ck, notes) -> None:
-    """Minimal real-device loop from docs/agent-rules.md, no blind chaining."""
+    """Minimal real-device loop from docs/agent-rules.md, no blind chaining.
+
+    Since the H.264/ffmpeg stream was removed, a screenshot is ALWAYS an
+    on-demand `adb exec-out screencap -p` with stable-frame sampling. There
+    is no decoder to warm up, no `scrcpy` frame source, and no "first frame
+    falls back" race -- so the very first screenshot after initialize is the
+    real primary path. Assert that contract instead of waiting for frames.
+    """
     st = data_of(client.call("device_status"))
     ck("device_status reports a connected board",
        bool(st.get("connected")) or bool(st.get("link", {}).get("connected")),
        f"connected={st.get('connected')} link={st.get('link')}")
 
     vb = data_of(client.call("video_status"))
+    ck("video_status reports NO ffmpeg / NO video stream",
+       vb.get("video") is False and vb.get("videoStream") is False
+       and vb.get("ffmpeg") is None,
+       json.dumps({k: vb.get(k) for k in ("video", "videoStream", "ffmpeg")},
+                  ensure_ascii=False))
+    ck("video_status reports on-demand capture mode",
+       vb.get("captureMode") == "on-demand-stable-screencap"
+       and vb.get("mode") == "on-demand-stable-screencap",
+       str(vb.get("captureMode")))
+
     first = client.call("screenshot")
     m1 = data_of(first)
-    ck("real screenshot has a frame source", bool(m1.get("source")),
-       str(m1.get("source")))
+    ck("real screenshot is on-demand screencap (no cold-start fallback)",
+       m1.get("source") == "screencap", str(m1.get("source")))
     ck("real screenshot has physical resolution",
        bool(m1.get("width")) and bool(m1.get("height")),
        f"{m1.get('width')}x{m1.get('height')}")
+    ck("real screenshot exposes stable-frame evidence",
+       "stable" in m1 and "stabilityReason" in m1
+       and "frameSamples" in m1 and "captureMode" in m1,
+       str({k: m1.get(k) for k in
+            ("stable", "stabilityReason", "meanFrameDelta", "frameSamples")}))
+    notes.append("first screenshot (on-demand, no decoder): " + json.dumps(
+        {k: m1.get(k) for k in ("source", "stable", "stabilityReason",
+                                "frameSamples", "settledSeconds", "width",
+                                "height")}, ensure_ascii=False))
     notes.append("video @ first screenshot: " + json.dumps(
-        {k: vb.get(k) for k in ("ready", "frames", "lastFrameAgeS",
-                                "resolution", "sourceResolution",
-                                "resolutionMismatch", "error")},
-        ensure_ascii=False))
-    notes.append("screenshot primary path: " + (
-        "scrcpy OK" if m1.get("source") == "scrcpy"
-        else f"FALLBACK to {m1.get('source')} (FrameSource.capture rejected the live frame)"))
-    notes.append(f"screenshot size={m1.get('width')}x{m1.get('height')} "
-                 f"stableEvidence={[k for k in m1 if 'stable' in k.lower()]}")
-
-    # The first screenshot above is taken immediately after `initialize`, which
-    # is exactly what an external MCP Agent does. If scrcpy is still warming up,
-    # the primary path is skipped. Wait for the decoder and re-check so a cold
-    # start is not misreported as a broken scrcpy pipeline.
-    deadline = time.monotonic() + 20.0
-    warm = vb
-    while time.monotonic() < deadline and not (
-            warm.get("ready") and (warm.get("frames") or 0) > 0):
-        time.sleep(0.25)
-        warm = data_of(client.call("video_status"))
-    ck("scrcpy decoder becomes ready",
-       bool(warm.get("ready")) and (warm.get("frames") or 0) > 0,
-       f"ready={warm.get('ready')} frames={warm.get('frames')}")
-    m_warm = data_of(client.call("screenshot"))
-    ck("screenshot uses scrcpy once the decoder is ready",
-       m_warm.get("source") == "scrcpy", f"source={m_warm.get('source')}")
-    notes.append("video @ warm screenshot: " + json.dumps(
-        {k: warm.get(k) for k in ("ready", "frames", "lastFrameAgeS",
-                                  "resolution", "sourceResolution",
-                                  "resolutionMismatch")}, ensure_ascii=False))
+        {k: vb.get(k) for k in ("ready", "mode", "captureMode", "clipboardWrites",
+                                "resolution", "error")}, ensure_ascii=False))
 
     home = client.call("press_button", {"button": "HOME"})
     ck("press_button HOME succeeds over MCP", not is_error(home),
@@ -450,15 +461,15 @@ def run_live_loop(client: McpClient, ck, notes) -> None:
     ck("a new observation is issued after acting",
        bool(m2.get("observationId")) and m2.get("observationId") != m1.get("observationId"),
        f"{str(m1.get('observationId'))[:16]} -> {str(m2.get('observationId'))[:16]}")
+    ck("second screenshot is also on-demand screencap",
+       m2.get("source") == "screencap", str(m2.get("source")))
 
     link = data_of(client.call("link_status"))
     ck("link_status healthy after the action",
        bool(link.get("connected")), json.dumps(link, ensure_ascii=False)[:160])
-    video = data_of(client.call("video_status"))
-    ck("video pipeline has decoded frames",
-       bool(video.get("decodedFrames") or video.get("frameCount")
-            or video.get("frames")),
-       json.dumps(video, ensure_ascii=False)[:160])
+    ck("link_status exposes phase + diagnosis",
+       "phase" in link and "diagnosis" in link,
+       str(link.get("phase")))
 
 
 if __name__ == "__main__":

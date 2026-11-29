@@ -336,9 +336,18 @@ ck("firmware still rejects embedded control chars",
    "if (ch < 32 || ch == 127)" in command)
 ck("rejected control chars are logged instead of silently dropped",
    "cmd: reject control" in command)
-ck("reconnect enforces a WinRT ACL-release cooldown",
+ck("background recovery enforces a WinRT ACL-release cooldown",
    "LINK_RELEASE_S" in resilience_py and
-   "max(LINK_RELEASE_S," in resilience_py)
+   "acl_cooldown_s = LINK_RELEASE_S" in resilience_py and
+   "_recovery_delay" in resilience_py)
+ck("cooldown is paid ONLY by the background loop, never a tool call",
+   "TOOL_CALL_RECOVERY_WAIT_S = 0.0" in resilience_py and
+   "instant_reconnect" in resilience_py and
+   "_reconnect_loop" in resilience_py)
+ck("recovery never gives up (RECOVERY_FOREVER, no exhausted assignment)",
+   "RECOVERY_FOREVER = True" in resilience_py and
+   "while RECOVERY_FOREVER and self.state.auto_reconnect:" in resilience_py and
+   'self.state.last_error = (f"reconnect exhausted' not in resilience_py)
 ck("reconnect smoke defaults to ble and keeps the real identity home",
    'default="ble"' in smoke_py and
    'if a.transport == "plain":' in smoke_py)

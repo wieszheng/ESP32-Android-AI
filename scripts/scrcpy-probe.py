@@ -1,10 +1,21 @@
 #!/usr/bin/env python3
-"""One-off protocol probe for scrcpy-server v3.3.1 on the real device.
+"""LEGACY one-off protocol probe for the OLD scrcpy H.264 video stream.
 
-Starts the server with `raw_stream=true` (the exact configuration used by the
-shipped runtime), connects video + control sockets over `adb forward`, dumps
-the first raw H.264 chunk and sends a SET_CLIPBOARD message. Server stdout /
-stderr are captured to tools/scrcpy/probe-server.log for diagnosis.
+.. warning:: The shipped runtime NO LONGER starts scrcpy with raw_stream=true.
+
+Since 2026-11-29 `host/scrcpy.py` starts the server with
+`video=false audio=false control=true` and uses ONLY the control socket for
+SET_CLIPBOARD (clipboard DATA). There is no video socket, no H.264 chunk and
+no ffmpeg decoder. Frames are on-demand `adb exec-out screencap -p`.
+
+This script documents the retired wire format (bare Annex-B elementary stream
+on the first socket). It still verifies the SET_CLIPBOARD control message,
+which is unchanged. Kept as a historical protocol probe, not a runtime check.
+
+Starts the server with `raw_stream=true`, connects video + control sockets over
+`adb forward`, dumps the first raw H.264 chunk and sends a SET_CLIPBOARD
+message. Server stdout / stderr are captured to
+tools/scrcpy/probe-server.log for diagnosis.
 
 Not part of the shipped runtime: the runtime lives in host/scrcpy.py.
 """

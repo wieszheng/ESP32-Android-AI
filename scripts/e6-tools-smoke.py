@@ -12,7 +12,8 @@ phone and board:
   * `paste_text`: short Chinese, 1200-char Chinese long text, MULTI-LINE
     text (LF/TAB), emoji, and the P0-9 rejection of NUL / over-long input
   * `type_text`: ASCII-only boundary (Chinese must be refused)
-  * `video_status`: ffmpeg up, decoded frames, physical resolution, freshness
+  * `video_status`: control-only clipboard channel, on-demand capture mode,
+    NO ffmpeg / NO video stream (legacy tool name)
   * `history_show`, `device_info`, `link_status`
   * disabled-paste apps: the clipboard DATA is still written even when the
     focused view refuses Ctrl+V (verified via the scrcpy server log)
@@ -245,25 +246,31 @@ def main() -> int:
                inp[:200])
             ck("Android HID Keyboard present", "Keyboard" in inp, inp[:200])
 
-        # --- video_status: wait for the low-latency pipeline ----------------
+        # --- video_status: control-only clipboard channel, NO video stream --
+        # The H.264/ffmpeg decoder was removed. `video_status` is a legacy
+        # tool name that now reports the on-demand capture policy. There are
+        # no frames to wait for; at most we wait for the control socket.
         vs = {}
         deadline = time.time() + a.wait_video
         while time.time() < deadline:
             vs = d.tool("video_status")
-            if vs.get("frames", 0) >= 1:
+            if vs.get("ready") or vs.get("error"):
                 break
             time.sleep(0.5)
         ck("video_status enabled", vs.get("enabled") is True, str(vs)[:220])
-        ck("video_status ready", vs.get("ready") is True, str(vs)[:220])
-        ck("video decoded frames", vs.get("frames", 0) >= 1, str(vs.get("frames")))
-        ck("video physical resolution",
+        ck("video_status reports NO ffmpeg decoder",
+           vs.get("ffmpeg") is None and vs.get("video") is False,
+           str(vs)[:220])
+        ck("video_status reports on-demand capture mode",
+           vs.get("mode") == C.FRAME_CAPTURE_MODE
+           and vs.get("captureMode") == C.FRAME_CAPTURE_MODE,
+           str(vs.get("mode")))
+        ck("video_status keeps physical resolution",
            vs.get("resolution") == [C.SCREEN_W, C.SCREEN_H],
            str(vs.get("resolution")))
-        ck("video frame fresh (<3s)", (vs.get("lastFrameAgeS") or 99) < 3.0,
-           str(vs.get("lastFrameAgeS")))
-        ck("video resolutionMismatch exposed",
-           "resolutionMismatch" in vs and vs.get("resolutionMismatch") is False,
-           str(vs.get("sourceResolution")))
+        ck("no decoded frames (on-demand screencap instead)",
+           vs.get("frames", 0) == 0 and vs.get("decodedFrames", 0) == 0,
+           str(vs.get("frames")))
 
         # --- type_text: ASCII-only boundary ---------------------------------
         bad = d.tool("type_text", {"text": "中文"}, expect_error=True)

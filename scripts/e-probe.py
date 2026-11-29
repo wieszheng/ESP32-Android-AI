@@ -18,7 +18,6 @@ calibration evidence).
 from __future__ import annotations
 
 import datetime as _dt
-import io
 import os
 import sys
 import tempfile
@@ -194,24 +193,28 @@ ck("E8: stale calibration flagged", stale["stale"] is True and
    stale["ageDays"] > C.CALIBRATION_MAX_AGE_DAYS)
 ck("E8: stale triggers recalibrate", stale["recalibrate"] is True)
 
-# ---- E8: video status exposes raw resolution + hint (no silent resize) -----
-try:
-    from PIL import Image
-    buf = io.BytesIO()
-    Image.new("RGB", (240, 320), (200, 30, 30)).save(buf, format="JPEG")
-    s = SC.ScrcpySession(mock=True)
-    s._accept(buf.getvalue())
-    st = s.status()
-    ck("E8: status exposes sourceResolution",
-       st.get("sourceResolution") == [240, 320], str(st.get("sourceResolution")))
-    ck("E8: status flags resolutionMismatch",
-       st.get("resolutionMismatch") is True)
-    ck("E8: mismatch hint asks for recalibration",
-       "重新标定" in (st.get("calibrationHint") or ""))
-    ck("E8: matching frame has no mismatch hint",
-       SC.ScrcpySession(mock=True).status().get("calibrationHint") is None)
-except ImportError:
-    ck("E8: Pillow available for mismatch probe", False, "Pillow missing")
+# ---- E8: no video stream => no silent resize / resolution mismatch ---------
+# The old probe fed a decoded JPEG frame (240x320) into ScrcpySession._accept()
+# to exercise the "scaled frame would mis-aim every tap" guard. The H.264 /
+# ffmpeg decoder is GONE: frames are on-demand screencap in physical pixels,
+# so a resolution mismatch can no longer be introduced by a video pipeline.
+# Guard the NEW contract instead: control-only status, no ffmpeg, no stream.
+s = SC.ScrcpySession(mock=True)
+st = s.status()
+ck("E8: control-only status reports no video stream",
+   st.get("video") is False and st.get("ffmpeg") is None)
+ck("E8: status reports the on-demand capture mode",
+   st.get("mode") == C.FRAME_CAPTURE_MODE, str(st.get("mode")))
+ck("E8: status keeps physical pixel resolution",
+   st.get("resolution") == [C.SCREEN_W, C.SCREEN_H]
+   and st.get("sourceResolution") == [C.SCREEN_W, C.SCREEN_H],
+   str(st.get("resolution")))
+ck("E8: no decoded frame means no resolution mismatch",
+   st.get("resolutionMismatch") is False and st.get("calibrationHint") is None)
+ck("E8: latest_frame() is a no-op (screencap is the only frame source)",
+   s.latest_frame() is None)
+ck("E8: no ffmpeg binary is required at runtime",
+   SC.find_ffmpeg() is None)
 
 # --- E9: HOGP takeover detection -------------------------------------------
 base = C.BASE_UUID
