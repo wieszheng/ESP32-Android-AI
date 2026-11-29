@@ -1,6 +1,6 @@
 {
   "goal": "打开抖音搜索漂白",
-  "note": "示例 plan。target 一律是 UI 选择器（uiautomator dump 的 text/resource-id），坐标由 bounds 换算，绝不目测。expect 是动作后的证据断言。真机请按实际 UI 树调整 selector。",
+  "note": "2026-11-29 真机校准（ColorOS 无抽屉桌面 PHY110 / 1080x2376）。target 一律是 uiautomator dump 的 text / content-desc / resource-id 选择器，坐标由 bounds 换算，绝不目测；expect 是动作后的证据断言。真机先验：HOME 后首页没有抖音，抖音在「常用应用」文件夹内；抖音首页的搜索按钮只有 content-desc='搜索'、没有 text；搜索结果页有 text='漂白' 的节点可作为断言。",
   "milestones": [
     {
       "name": "launcher",
@@ -14,10 +14,10 @@
       "steps": [
         {"action": "tap", "target": {"text": "抖音"},
          "expect": [{"type": "focus_contains", "value": "aweme"}],
-         "on_fail": "continue"},
+         "on_fail": "continue", "optional": true},
         {"action": "tap", "target": {"text": "常用应用"},
          "expect": [{"type": "node_present", "text": "抖音"}],
-         "on_fail": "continue", "optional": true},
+         "on_fail": "continue"},
         {"action": "tap", "target": {"text": "抖音"},
          "expect": [{"type": "focus_contains", "value": "aweme"}],
          "on_fail": "abort"}
@@ -26,12 +26,13 @@
     {
       "name": "search",
       "steps": [
-        {"action": "tap", "target": {"text": "搜索"},
+        {"action": "tap", "target": {"content_desc": "搜索"},
          "expect": [{"type": "always"}]},
         {"action": "paste_text", "text": "漂白",
          "expect": [{"type": "always"}]},
         {"action": "press_key", "key": "enter",
-         "expect": [{"type": "stable"}]}
+         "expect": [{"type": "node_present", "text": "漂白"}],
+         "assert_timeout_s": 8.0}
       ]
     }
   ]

@@ -201,6 +201,31 @@ async def l2() -> None:
        and "shell input" not in
        (ROOT / "host" / "ui_hierarchy.py").read_text(encoding="utf-8"))
 
+    # A dumpsys transition has mCurrentFocus=null but mFocusedApp still names
+    # the old app. Searching the whole output used to report aweme anyway and
+    # wrongly satisfy done_when. focus() must parse only the focus line.
+    def dumpsys_transition(args, timeout):
+        out = ("  mCurrentFocus=null\n"
+               "  mFocusedApp=ActivityRecord{1 u0 "
+               "com.ss.android.ugc.aweme/.MainActivity t2}\n")
+        return subprocess.CompletedProcess(args, 0, stdout=out.encode(),
+                                           stderr=b"")
+
+    def dumpsys_ok(args, timeout):
+        out = ("  mCurrentFocus=Window{f3f168d u0 "
+               "com.android.launcher/com.android.launcher.Launcher}\n"
+               "  mFocusedApp=ActivityRecord{1 u0 "
+               "com.ss.android.ugc.aweme/.MainActivity t2}\n")
+        return subprocess.CompletedProcess(args, 0, stdout=out.encode(),
+                                           stderr=b"")
+
+    f_null = UiHierarchy(runner=dumpsys_transition).focus()
+    f_ok = UiHierarchy(runner=dumpsys_ok).focus()
+    ck("L2 focus never borrows a package from mFocusedApp",
+       f_null["package"] is None and "null" in f_null["raw"]
+       and f_ok["package"] == "com.android.launcher",
+       f"null={f_null} ok={f_ok}")
+
 
 # --- L3: DeviceSession -------------------------------------------------------
 async def l3() -> None:

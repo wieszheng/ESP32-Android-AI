@@ -142,14 +142,17 @@ class UiHierarchy:
         r = self._runner(["shell", "dumpsys", "window"], C.FOCUS_TIMEOUT_S)
         out = r.stdout.decode("utf-8", "replace") if isinstance(r.stdout, bytes) \
             else str(r.stdout or "")
-        m = FOCUS.search(out)
+        # Parse ONLY the mCurrentFocus line. Searching the whole dumpsys
+        # output let FOCUS pick a package from a DIFFERENT line (mFocusedApp
+        # or a stale window), so during an app transition "mCurrentFocus=null"
+        # could still report aweme and wrongly satisfy a done_when check --
+        # the one-shot --plan run showed ok=True with actual="mCurrentFocus=null".
+        line = next((l.strip() for l in out.splitlines()
+                     if "mCurrentFocus" in l), "")
+        m = FOCUS.search(line)
         if not m:
-            line = next((l.strip() for l in out.splitlines()
-                         if "mCurrentFocus" in l), "")
             return {"package": None, "activity": None, "raw": line}
-        return {"package": m.group(1), "activity": m.group(2),
-                "raw": next((l.strip() for l in out.splitlines()
-                             if "mCurrentFocus" in l), "")}
+        return {"package": m.group(1), "activity": m.group(2), "raw": line}
 
     # --- parsing / selection -------------------------------------------------
     @staticmethod
