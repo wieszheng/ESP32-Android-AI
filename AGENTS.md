@@ -379,6 +379,19 @@ Windows runner 的 cp1252 是**故意保留**的 hostile-locale 回归环境，�
     但前者只在后台任务里支付、后者会被 `diagnosis` 明确诊断并给「系统蓝牙
     忘记设备」的 `action`，板子恢复后自动连回。**MCP 连接本身不再因此
     关闭、超时或永久降级**。
+  - **⚠️ 双 central 抢 GATT（`--live-loop` 假 FAIL 的头号来源）**：WorkBuddy
+    常驻 MCP connector 是 `python -m host` + 子 `host.link_worker`；而
+    `mcp-client-smoke.py` 会再 `Popen` 一个全新 server + 新 worker。
+    WinRT 下同一板子只允许一个进程拿到完整 `...0010` GATT 表，第二个必读
+    缓存的 HID-only 表 → `HOGP takeover: agent service missing` 或
+    `worker did not become ready`（`resilience.py:48-52` 实测：0 s cooldown
+    → 第二个 worker 失败，5 s → 成功）。**与手机配对、固件、代码无关**。
+    排障顺序：① 查 `link_status` 若常驻已 `connected/ready`，别反复重跑；
+    ② 可逆冻结常驻进程（ctypes `NtSuspendProcess` 对 server+worker，
+    stdio 管道保持打开，client 无感）；③ WinRT Radio OFF→ON 刷 GATT 缓存；
+    ④ 独占跑 `--live-loop`；⑤ finally `NtResumeProcess` 恢复，常驻自愈
+    一次换新 worker pid，自动收敛成单 worker + ready。`stop` 工具**不断开**
+    BLE，不能用来让路。此法实测 26/29 → **29/29**。
 
 ## 13. 仓库 / 发布
 
@@ -396,12 +409,14 @@ Windows runner 的 cp1252 是**故意保留**的 hostile-locale 回归环境，�
 
 ## 14. 仍待做
 
-- 板子脱离 Windows HOGP takeover 后补跑 `mcp-client-smoke.py --live-loop`
-  全绿（本轮 **26/29**，3 个 FAIL 全是 `no 'ESP32 Agent XXXX' in range`
-  / `link down`，属 OS 蓝牙缓存 + 板子不在广播范围，非接入缺陷；取帧 /
-  稳态 / 握手 / instructions 部分已全部 PASS）。再补跑 `e6` /
-  `g-stroke` 真机 smoke；E7 的 `--screen-cycle` / `--dual-drop` 人工配合段；
-  P0-7 完整 verdict。
+- **真机 `mcp-client-smoke.py --live-loop` 已达 29/29 ✅**（手机重新配对
+  + 冻结常驻 connector 独占 GATT 后）：`press_button HOME` 返回
+  `homescreen`、动作后 `link_status connected=true phase=ready`。此前几轮
+  26/29 / 28/29 的 FAIL **不是接入缺陷**：26/29 是 Windows 蓝牙栈卡死
+  （§12b，Radio OFF→ON 修复）；28/29 是 `erase` 清了 Android HOGP bond；
+  本轮 26/29 是双 `python -m host` 抢 GATT（见 §12b「双 central」）。
+  再补跑 `e6` / `g-stroke` 真机 smoke；E7 的 `--screen-cycle` /
+  `--dual-drop` 人工配合段；P0-7 完整 verdict。
 - A 级（未拍板）：三个 `Protocol` + `DeviceSession` 统一状态、拆 `Actions`、
   统一坐标域。B 级（产品决策）：Web 工作台（原生静态 JS + SSE，不引 Node）、
   `TaskRunner`（已在 §12b 实现，但它把脑搬进 host；**是否回正到
