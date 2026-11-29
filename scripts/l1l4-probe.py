@@ -144,6 +144,27 @@ async def l2() -> None:
     ck("L2 action changes mock UI state (evidence, not ok=True)",
        "aweme" in ui.focus()["raw"])
 
+    # Real devices append a status line after the closing root, e.g.
+    # "</hierarchy>UI hierchary dumped to: /dev/tty\n". ET.fromstring()
+    # rejects that trailing junk; the clean offline mock tree never showed it.
+    dirty = ("<?xml version='1.0' encoding='UTF-8'?><hierarchy rotation=\"0\">"
+             "<node index=\"0\" text=\"抖音\" class=\"android.widget.TextView\""
+             " package=\"com.example\" clickable=\"true\""
+             " bounds=\"[330,900][450,1060]\"/></hierarchy>"
+             "UI hierchary dumped to: /dev/tty\n").encode("utf-8")
+
+    def fake_dump(args, timeout):
+        return subprocess.CompletedProcess(args, 0, stdout=dirty, stderr=b"")
+
+    try:
+        realish = UiHierarchy(runner=fake_dump)
+        n = realish.nodes()
+        ck("L2 real-device dump trailing echo is stripped",
+           len(n) == 1 and realish.center_of({"text": "抖音"}) == (390, 980),
+           f"nodes={len(n)}")
+    except Exception as e:  # noqa: BLE071
+        ck("L2 real-device dump trailing echo is stripped", False, repr(e))
+
     scrcpy_src = (ROOT / "host" / "scrcpy.py").read_text(encoding="utf-8")
     ck("L2 scrcpy keeps a fingerprint ring, latest_frame unchanged",
        "_fp_history" in scrcpy_src and "def latest_frame" in scrcpy_src

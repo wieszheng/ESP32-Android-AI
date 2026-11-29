@@ -122,7 +122,16 @@ class UiHierarchy:
             i = out.find("<hierarchy")
         if i < 0:
             raise RuntimeError(f"uiautomator dump returned no XML: {out[:200]!r}")
-        return out[i:]
+        out = out[i:]
+        # Real devices (ColorOS / Android 13+) append a status line AFTER the
+        # closing root: "</hierarchy>UI hierchary dumped to: /dev/tty\n".
+        # ET.fromstring() rejects that as "junk after document element", and
+        # the offline mock tree is clean so no unit test ever caught it. Cut
+        # at the closing root before parsing (verified on real hardware).
+        end = out.find("</hierarchy>")
+        if end >= 0:
+            out = out[:end + len("</hierarchy>")]
+        return out
 
     def focus(self) -> dict:
         if self.mock:
