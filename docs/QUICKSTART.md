@@ -56,23 +56,21 @@ python -m pip install -e ".[dev]"
 `pyproject.toml` 是依赖的唯一权威；`requirements.txt` 只是纯文本镜像。
 `python -m host` 是给 MCP 客户端用的 **stdio server**，不是交互式命令行。
 
-## 3. 装三个外部二进制（都不在仓库里）
+## 3. 装两个外部二进制（都不在仓库里）
 
-`tools/platform-tools/`、`tools/scrcpy/`、`tools/ffmpeg/` 被 `.gitignore` 排除，
-clone 下来是空的，必须自己装：
+`tools/platform-tools/`、`tools/scrcpy/` 被 `.gitignore` 排除，clone 下来是空的，
+必须自己装：
 
 ```bash
 python scripts/setup-tools.py --check       # 只读，先看缺什么
 python scripts/setup-tools.py --download    # 自动装 platform-tools + 90 KB scrcpy-server
 ```
 
-ffmpeg 需要手动装（`setup-tools.py` 会按当前平台给出对应提示）：
-
-| 平台 | 做法 |
-|---|---|
-| Windows | gyan.dev 静态单文件构建 → `tools/ffmpeg/ffmpeg.exe` |
-| macOS | `brew install ffmpeg`，或用 `ANDROID_AGENT_FFMPEG` 指向已有二进制 |
-| Linux | `sudo apt install ffmpeg`（或发行版等价命令） |
+> **ffmpeg 已不是运行时依赖（2026-11-29 重构）**。常驻 H.264 视频流被移除，
+> 截图改为按需 `adb exec-out screencap -p` + 稳态采样；scrcpy-server 只用作
+> CONTROL-ONLY 剪贴板通道（`video=false audio=false control=true`）。
+> `setup-tools.py --check` 会把 ffmpeg 报为 `skipped / not required`，
+> 不需要安装，装了也不会被用到。详见 `AGENTS.md` §9。
 
 `adb` 的解析顺序：`ANDROID_AGENT_ADB` → 本平台的
 `tools/platform-tools/adb[.exe]` → PATH 里的 `adb`。用系统包管理器装的 adb 会被

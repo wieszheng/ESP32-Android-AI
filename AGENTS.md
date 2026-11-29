@@ -8,10 +8,10 @@
 
 - ESP32-WROOM-32E 是「手」（BLE HOGP 鼠标/键盘），电脑侧 Python 运行时是
   「脑」，adb/scrcpy 只是「眼」。
-- **adb 绝不注入输入动作**。允许：取帧（screencap / scrcpy 视频）、写剪贴板
-  **数据**（scrcpy `SET_CLIPBOARD`）、只读诊断（`dumpsys` / `getprop` /
-  `getevent` / `uiautomator dump` 取 bounds）。所有 tap / swipe / key / 笔画
-  只走 BLE HID 报告。
+- **adb 绝不注入输入动作**。允许：按需取帧（`screencap -p`，§9 已移除
+  scrcpy 视频流）、写剪贴板**数据**（scrcpy CONTROL 通道 `SET_CLIPBOARD`）、
+  只读诊断（`dumpsys` / `getprop` / `getevent` / `uiautomator dump` 取
+  bounds）。所有 tap / swipe / key / 笔画只走 BLE HID 报告。
 - 三条链路：Android ↔ 板子 HOGP、电脑 ↔ 板子 `...0010` 加密 CLI（第二个
   central）、电脑 ↔ 手机 adb（不需蓝牙）。双 central 并存靠 `ble_poll()`
   每秒幂等重启广播。
@@ -22,17 +22,19 @@
 
 - 电脑侧：**纯 Python >= 3.10**，单一项目根。不装 Go、不引 Node/TS 构建链、
   不上 Web 框架。固件：**PlatformIO + Arduino + NimBLE-Arduino**。
-- 不要因为「性能」换语言：瓶颈是 BLE HID 报告往返、WinRT 蓝牙栈、ffmpeg /
-  adb 外部进程，全是 I/O；换 Go/Rust 不会更快，却要重写 bleak 的 WinRT HACK、
-  20/20 加密黄金向量、scrcpy 字节协议和全部 probe。
+- 不要因为「性能」换语言：瓶颈是 BLE HID 报告往返、WinRT 蓝牙栈、adb /
+  scrcpy 外部进程，全是 I/O；换 Go/Rust 不会更快，却要重写 bleak 的
+  WinRT HACK、20/20 加密黄金向量、SET_CLIPBOARD 字节协议和全部 probe。
+  （ffmpeg 视频解码器已移除，见 §9。）
 - `pyproject.toml` 是依赖 / 工具配置的唯一权威，`requirements.txt` 只是文本
   镜像，改依赖两处都要动。CI 覆盖 Ubuntu/Windows × Py 3.10/3.12 与
   macOS × Py 3.12（仅离线套件；macOS 真机 BLE 双 central 未实测）。
 - 固件依赖锁在 `firmware/platformio.ini`：`espressif32@^8.0.0`（IDF 5.5 /
   GCC 14.2）+ `h2zero/NimBLE-Arduino@^2.6.0`。升级前读 `docs/PORTING.md` §10。
 - **平台支持级别**：Windows 是唯一完整真机验证平台；macOS / Linux 只保证离线
-  回归通过，取帧需自行装 `adb` / `ffmpeg`，真机 BLE 双 central 标实验性。
-  完整说明见 `docs/QUICKSTART.md`。**不要为了 Mac 换语言或重写 BLE 层**。
+  回归通过，需自行装 `adb` + `scrcpy-server`（**不再需要 ffmpeg**，§9），
+  真机 BLE 双 central 标实验性。完整说明见 `docs/QUICKSTART.md`。
+  **不要为了 Mac 换语言或重写 BLE 层**。
 
 ## 3. 用户偏好与开发流程
 
@@ -53,20 +55,22 @@ python -m pytest -q                              # 22/22
 PYTHONIOENCODING=cp1252 python -m pytest -q      # 22/22，模拟 Windows CI
 python scripts/p1-probe.py                       # 62/62
 python scripts/p1b-probe.py                      # 73/73
-python scripts/p1c-probe.py                      # 56/56
-python scripts/p0-89-probe.py                    # 81/81
-python scripts/e-probe.py                        # 84/84
+python scripts/p1c-probe.py                      # 58/58（control-only clipboard 契约）
+python scripts/p0-89-probe.py                    # 83/83（含 RECOVERY_FOREVER / cooldown 守卫）
+python scripts/e-probe.py                        # 86/86（E8 改为无视频流语义）
 python scripts/g-probe.py                        # 130/130
 python scripts/p0-observation-probe.py           # 38/38
 python scripts/p0-status-probe.py                # 40/40
 python scripts/s-handlers-probe.py               # 38/38
-python scripts/d-platform-probe.py               # 42/42（三平台路径 / 提示守卫）
-python scripts/l1l4-probe.py                     # 51/51（L1-L4 架构守卫，含 mock 端到端）
-python scripts/mcp-client-smoke.py               # 26/26（真·MCP client stdio 握手，含启动即发 initialize）
-python scripts/mcp-degraded-probe.py             # 12/12（板子离线存活 + 握手路径 / stdin 卫生守卫）
+python scripts/d-platform-probe.py               # 44/44（三平台路径 / 提示 / ffmpeg 非必需）
+python scripts/l1l4-probe.py                     # 53/53（L2 on-demand 稳态采样守卫）
+python scripts/mcp-client-smoke.py               # 29/29（真·MCP client stdio 握手 + instructions + 稳态证据）
+python scripts/mcp-degraded-probe.py             # 25/25（离线存活 + 永久恢复 + diagnosis + instructions 守卫）
 python scripts/e9-hogp-check.py --offline        # 11/11
 python scripts/g-stroke-smoke.py --transport mock # 25/25
 python -m host.cli_client --vectors docs/upstream-cli-vectors.json  # 20/20
+python scripts/setup-tools.py --offline --json   # ffmpeg = skipped（不再必需）
+python scripts/doctor.py --offline --json        # failures: []
 ```
 
 CI 在 `main` push 后自动跑 5 个 job（ubuntu / windows × py3.10 / 3.12 +
@@ -139,23 +143,43 @@ Windows runner 的 cp1252 是**故意保留**的 hostile-locale 回归环境，�
   记账；电脑侧 CLI 断连**不杀** Android HID。P0-9：严格 strtol、报告预算、
   控制字符拒绝、`CLI_PLAIN_CAP` 截断；`host/validate.py` 与固件同源。
 
-## 9. scrcpy / 剪贴板 / ffmpeg
+## 9. 按需取帧 / scrcpy 控制通道（2026-11-29 重构，ffmpeg 已移除）
 
-- scrcpy v3.3.1：`raw_stream=true` 裸 Annex-B H.264（**不是** 4 B 长度前缀
-  NAL）、`max_size=0` 物理像素、`cleanup=false`；非 raw 才有 12 B video header。
+- **常驻 30 fps H.264 / ffmpeg 视频流已整体删除**。旧实现的代价：首个
+  `screenshot` 冷启动必回退 `screencap`、HOGP takeover 后 0 帧、
+  ~100 MiB ffmpeg 依赖 + 两个 socket / 三个线程常驻、把「流」当「快照」
+  拿到动画中间帧（正是首次真机的截图时机 bug）。
+- **取帧 = 按需 `adb exec-out screencap -p`**：`host/screen_source.py`
+  主动抓一小串帧（上限 `FRAME_CAPTURE_MAX_SAMPLES=12`），转 64px 灰度指纹，
+  连续 `STABLE_FRAME_COUNT=3` 帧差 < `STABLE_FRAME_DIFF=1.8` 才算稳态；
+  超时/采样上限则照样返回最新帧但带 `stable=false` + `STALE` 警告。
+  抓帧走 `asyncio.to_thread`，绝不阻塞 MCP stdio 事件循环（否则截图期间
+  连 `link_status` / 后台恢复都答不了）。`capture_stable().as_dict()` 暴露
+  `stable/stabilityReason/meanFrameDelta/frameSamples/settledSeconds/
+  captureMode/screenOff`；`initialize.instructions` 明写「stable=false 不动作」。
+- **scrcpy v3.3.1 只剩 CONTROL-ONLY 通道**：`video=false audio=false
+  control=true tunnel_forward=true cleanup=false clipboard_autosync=false`。
+  第一个 accept 的 socket 就是控制 socket（排空 1 个 dummy byte 后写
+  `SET_CLIPBOARD`），没有 video socket / H.264 / 解码器。`latest_frame()`
+  恒返回 `None`，`FrameSource.capture()` 自然走 screencap。真机实测
+  （OPPO PHY110 Android 16）`SET_CLIPBOARD` 仍可用。
 - `SET_CLIPBOARD`：type 9 + `sequence>0`（8 B BE）+ `paste=0` + len（4 B BE）
-  + UTF-8。`cleanup=true` 会删设备 jar。中文 / 多行走 `paste_text`
-  （剪贴板数据 + BLE HID `Ctrl+V`）；`type_text` 仍严格 ASCII-only。
+  + UTF-8。`cleanup=true` 会删设备 jar（p0-9 已踩）。中文 / 多行走
+  `paste_text`（剪贴板**数据** + BLE HID `Ctrl+V`）；`type_text` 仍严格
+  ASCII-only。`power_on` 生产默认关（唤醒归 BLE HID `wake`）。
 - **host 侧所有 `subprocess.run` 必须 `stdin=DEVNULL`**：`adb shell` 启
   server 继承 stdin 会因 EOF 杀掉 session；更隐蔽的是启动期它会把 MCP
   client 发来的第一行 JSON-RPC 从 daemon 的 stdio 管道里读走
   （`initialize timed out`，见 §12b）。`adb forward` 后需 ~1.2 s 等
-  设备端监听，否则 video/control socket 错位。
-- ffmpeg 不能用 `-fflags nobuffer -flags low_delay`（会 0 帧）；需
-  `-probesize 32768`，stdout 用 `read1(65536)`。`power_on` 生产默认关
-  （唤醒归 BLE HID `wake`）。`find_ffmpeg()` 顺序：环境变量 →
-  `tools/ffmpeg/` → PATH → 剪映 glob；`tools/ffmpeg/ffmpeg.exe` 是静态单文件，
-  不依赖 DLL / 剪映。
+  设备端监听，否则 control socket 连不上。
+- **ffmpeg 不再是运行时依赖**：`host.scrcpy.find_ffmpeg()` 是恒返回 `None`
+  的兼容 shim；`setup-tools.py --check` 把它报为 `skipped / not required`。
+  `scripts/scrcpy-smoke.py` / `scrcpy-probe.py` 保留为 LEGACY 协议记录，
+  其 raw H.264 断言对当前运行时不成立，别再拿它们验收。
+- `video_status` 是 28 工具契约里的**历史名字**，现在只报
+  `mode/captureMode`（=`on-demand-stable-screencap`）、`video=false`、
+  `ffmpeg=None`、`clipboardWrites`、控制 socket `ready`，不再有
+  `rawStream / decodedFrames / lastFrameAgeS` 语义。
 
 ## 10. MCP / stdio 编码（CI 用两轮红换来的）
 
@@ -268,14 +292,23 @@ Windows runner 的 cp1252 是**故意保留**的 hostile-locale 回归环境，�
 - `scripts/mcp-client-smoke.py` 从 `mcpServers` 配置拉起 server 子进程做
   真·握手（`initialize` → `notifications/initialized` → `tools/list` →
   `tools/call`），UTF-8 字节管道、按 JSON-RPC id 匹配，且**子进程一拉起
-  就发 `initialize`**（真实 client 时序）。离线 26/26、链路健康时真机
-  `--live-loop` 23/23。其余 probe 都是 in-process 或手搓 `tools/call`，
+  就发 `initialize`**（真实 client 时序）。离线 29/29（含
+  `initialize.instructions` 与 `screenshot` 稳态证据）、链路健康时真机
+  `--live-loop`。其余 probe 都是 in-process 或手搓 `tools/call`，
   **不能代替接入验收**。
-- 实测的两个 MCP 入口缺口（待修，均非接入故障）：① `_h_screenshot` 走
-  `Actions.screenshot()`，`ScreenSource.capture_stable()` 的稳态证据**没有
-  暴露到 MCP 返回**；② scrcpy 解码器冷启动期间首个 `screenshot` 必然回退
-  `screencap`（当时 `video_status` 为 `ready=false, frames=0`），外部 Agent
-  一上来就截图会拿到 539–2422 ms 的兜底帧。
+- **两个 MCP 入口缺口已修复（2026-11-29 重构）**：① `_h_screenshot` 改走
+  `ScreenSource.capture_stable()`，返回 `stable/stabilityReason/
+  meanFrameDelta/frameSamples/settledSeconds/captureMode`，`stable=false`
+  附 `STALE` 警告；② 删除常驻 scrcpy/ffmpeg 视频流后，**首个 `screenshot`
+  就是主路径**（按需 `screencap`），不再有解码器冷启动回退竞态。
+- **`initialize.instructions` 把 Agent loop 写进协议本身**（参考上游
+  `esp32agent mcp.go`）：`device_status → screenshot → 一个动作（带
+  observation_id）→ 再 screenshot 确认`，`stable=false` 不动作，中文走
+  `paste_text`，错误按 `diagnosis.action` 处理。外部 Agent 即使不读
+  `docs/agent-rules.md` 也拿到契约。`host/diagnostics.py` 是纯函数分类器，
+  把 `link down` / HOGP / WinRT 冷启动 / ACL 冷却 / adb offline 映射成
+  `{code, phase, retryable, action, hint}`；`tools/call` 错误追加
+  `{"diagnosis": ...}` content part，`link_status` 也带同一分类。
 - 真机**连续冷启动**会撞 Windows HOGP takeover（`link worker ready failed:
   TimeoutError`，需系统蓝牙「忘记 ESP32 Agent 948C」再等重广播）。属
   系统级 BTHPORT 缓存，**不是接入或 host 代码缺陷**；验收脚本失败时会把
@@ -317,6 +350,29 @@ Windows runner 的 cp1252 是**故意保留**的 hostile-locale 回归环境，�
   当初掩盖两个 bug 的写法。真实 MCP client 是进程一拉起就握手；
   `ready transport=` 只表示 stdio 就绪，硬件就绪看
   `device_status.startup.ready`。
+- **「使用中等待冷却」与「MCP 连上但板子永久离线」已根治（2026-11-29
+  重构，`host/resilience.py`）**，这是两个系统栈语义 bug，不是接入问题：
+  - 旧 `command()` 在链路 down 时 `await wait_for(shield(reconnect_task))`
+    或前台 `_open()`，把 `LINK_RELEASE_S=5.0` 的 WinRT ACL 冷却和 13–45 s
+    冷启动**压进工具调用**，用户操作手机时看着它干等。旧 `_reconnect_loop`
+    跑满 `MAX_ATTEMPTS=5` 就写 `reconnect exhausted` **永久放弃**，板子
+    两分钟后回来也不会自动连回，除非人重启 server（MCP 仍连着，板子却
+    一直 offline）。
+  - 现在：`RECOVERY_FOREVER=True` 的后台任务带 capped backoff
+    （`_recovery_delay`，上限 `RECOVERY_MAX_DELAY_S=30`）持续重试到连上或
+    `close()`；`TOOL_CALL_RECOVERY_WAIT_S=0.0`，**工具调用永不为硬件等待**。
+    `WorkerBackend.instant_reconnect=False`（真实 BLE worker 从不在工具调用
+    里重开），`InProcessBackend.instant_reconnect=True`（mock 无 ACL、瞬时
+    重开，保住离线契约确定性）。链路 down 时 `command()` 立即返回
+    `DG.decorate()` 的可操作错误，后台照常恢复。
+  - `LinkState` 新增 `phase`（initializing/connecting/ready/recovering/down）、
+    `recoveryAttempts` / `recoveryActive` / `nextRetryS` / `diagnosis`，
+    `link_status` 如实暴露；`policy.cooldown_paid_on_tool_calls=False`
+    可被守卫断言。守卫见 `mcp-degraded-probe.py` / `p0-89-probe.py`。
+  - **残留**：WinRT ACL 冷却与 HOGP takeover 是 OS 级客观事实，代码消不掉，
+    但前者只在后台任务里支付、后者会被 `diagnosis` 明确诊断并给「系统蓝牙
+    忘记设备」的 `action`，板子恢复后自动连回。**MCP 连接本身不再因此
+    关闭、超时或永久降级**。
 
 ## 13. 仓库 / 发布
 
@@ -327,20 +383,23 @@ Windows runner 的 cp1252 是**故意保留**的 hostile-locale 回归环境，�
 - 密钥 / `client_id.bin` / `pair_key.bin` / `ANDROID_AGENT_HOME` 绝不入库。
   D-0 已把 `docs/p0-6-wake*.json` 的本机绝对路径改成仓库相对路径、
   `docs/regression-2026-11-28.md` 的无线 adb 内网地址脱敏；新增文件不要再引入。
-- **发给别人用**：三个外部二进制（`adb` / `scrcpy-server` / `ffmpeg`）都在
-  `.gitignore` 里，clone 后必须自己装；`setup-tools.py --download` 只自动装前两个，
-  ffmpeg 按平台给提示。完整流程见 `docs/QUICKSTART.md`。
+- **发给别人用**：两个必需外部二进制（`adb` / `scrcpy-server-v3.3.1`）在
+  `.gitignore` 里，clone 后自己装，`setup-tools.py --download` 自动装这两个。
+  **ffmpeg 已不是运行时依赖**（§9）：`find_ffmpeg()` 恒 `None`、`--check`
+  报 `skipped`。完整流程见 `docs/QUICKSTART.md`。
 
 ## 14. 仍待做
 
-- 手机在线后补跑 `e6` / `g-stroke` 真机 smoke；E7 的 `--screen-cycle` /
-  `--dual-drop` 人工配合段；P0-7 完整 verdict。
+- 板子脱离 Windows HOGP takeover 后补跑 `mcp-client-smoke.py --live-loop`
+  全绿（本轮硬件部分受 OS 蓝牙缓存阻塞，非接入缺陷）；再补跑 `e6` /
+  `g-stroke` 真机 smoke；E7 的 `--screen-cycle` / `--dual-drop` 人工配合段；
+  P0-7 完整 verdict。
 - A 级（未拍板）：三个 `Protocol` + `DeviceSession` 统一状态、拆 `Actions`、
   统一坐标域。B 级（产品决策）：Web 工作台（原生静态 JS + SSE，不引 Node）、
   `TaskRunner`（已在 §12b 实现，但它把脑搬进 host；**是否回正到
   「脑在外部 MCP Agent」待拍板**，见 §12b「接入边界」）。
-- D-2（未拍板）：`setup-tools.py` 是否自动装 ffmpeg（建议只给 `brew install` /
-  包管理器指引，不替用户装系统包）、18 MiB `tools/p0-captures/` 移出主仓、
-  预编译固件 `.bin` + 烧录说明、`docs/platform-support.md`。
+- D-2（未拍板）：18 MiB `tools/p0-captures/` 移出主仓、预编译固件 `.bin`
+  + 烧录说明、`docs/platform-support.md`。~~自动装 ffmpeg~~ 已作废：
+  ffmpeg 不再是运行时依赖（§9）。
 - 工程化可选：`uv.lock` / `requirements.lock`、渐进 `mypy`、ruff 加 `I` / `B`
   规则、真单测 + `pytest-asyncio`。

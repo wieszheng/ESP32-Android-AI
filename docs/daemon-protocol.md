@@ -39,6 +39,24 @@
 > 新增两个本地工具 `device_status`（能力协商 + 一次性健康快照）与
 > `stop`（急停：作废全部观察 + 固件 `reset` 释放按住的 HID 键/按钮）。
 > 详见下文「能力协商与急停」；离线守卫 `scripts/p0-status-probe.py`（40/40）。
+>
+> **取帧 / 恢复重构（2026-11-29，28 工具契约不变）**：
+> - **移除常驻 H.264/ffmpeg 视频流**。`screenshot` 的 `source` 恒为
+>   `screencap`（真机）/`mock`（离线），不再有 `scrcpy` 帧。新增稳态证据字段
+>   `stable` / `stabilityReason` / `meanFrameDelta` / `frameSamples` /
+>   `settledSeconds` / `captureMode`（=`on-demand-stable-screencap`）；
+>   `stable=false` 时附 `warning` (`STALE:`)。抓帧走 `asyncio.to_thread`，
+>   不阻塞 stdio 事件循环。`video_status` 是历史工具名，现报
+>   `mode/captureMode/video=false/ffmpeg=None/clipboardWrites/ready`。
+> - **`initialize` 返回 `instructions`**：把 observe→act→confirm loop 写进
+>   协议本身；`stable=false` 不动作、离线查 `link_status`。
+> - **错误可操作化**：`tools/call` 出错时 content 追加
+>   `{"type":"text","text": json({"diagnosis": {...}})}`；`link_status`
+>   也带 `diagnosis` / `phase` / `recoveryActive` / `nextRetryS`。
+> - **永久后台恢复**：`host/resilience.py` 的 `RECOVERY_FOREVER` 后台循环
+>   带 capped backoff 持续重连，工具调用**不等待** WinRT ACL 冷却
+>   （`TOOL_CALL_RECOVERY_WAIT_S=0`）；不再有 `reconnect exhausted`。
+>   见 `host/diagnostics.py` 与 `AGENTS.md` §9 / §12b。
 
 ## 传输
 
@@ -75,16 +93,21 @@ Go 侧需改造 `internal/daemon/server.go` 的 `net.Listen("unix", path)`，增
 {"status":"error","error":"..."}
 ```
 
-`screenshot` 的 `data` 形如：
+`screenshot` 的 `data` 形如（**2026-11-29 起为按需稳态取帧**）：
 
 ```json
 {"format":"png","data":"<base64, 无 data: 前缀>","width":1080,"height":2376,
- "meanLuma":77.9,"screenOff":false,"mock":false,"source":"scrcpy",
+ "meanLuma":77.9,"mock":false,"source":"screencap",
+ "stable":true,"stabilityReason":"stable","meanFrameDelta":0.4,
+ "frameSamples":3,"settledSeconds":0.18,
+ "captureMode":"on-demand-stable-screencap","screenOff":false,
  "observationId":"obs-0001-1a2b3c4d","frameTime":"2026-11-29T06:50:12.345",
  "observationTtlSeconds":60.0,"observationStrict":false}
 ```
 
-`source` 为 `scrcpy`（低延迟最新帧）/ `screencap`（回退，单帧 `adb exec-out screencap -p`）/ `mock`（离线）。
+`source` 为 `screencap`（真机，按需 `adb exec-out screencap -p`）/ `mock`（离线）；
+**不再有 `scrcpy` 帧**（H.264 视频流已移除）。`stable=false` 或存在
+`warning: "STALE: ..."` 时，外部 Agent 不得基于该帧动作，须重新 `screenshot`。
 
 MCP `tools/call(screenshot)` 会把它转成 `{type:"image", data, mimeType}` + 一行尺寸说明；其余工具把 `data` 序列化成 text content。动作类响应建议带 `changed` 与 `landed`，供 Agent 下一轮自校正。
 
@@ -106,8 +129,8 @@ MCP `tools/call(screenshot)` 会把它转成 `{type:"image", data, mimeType}` + 
 | `device_info` | `info` | 需精简字段（见 PORTING.md §3） |
 | `calibrate` | `calibrate` | 复用上游实现 |
 | `wake` | `wake` | `REL_X +1/-1` 净零双报告，熄屏唤醒 |
-| `link_status` | `link_status` | 本地工具，报告 transport / connected / reconnects / 最近错误 |
-| `video_status` | `video_status` | 本地工具，报告 ffmpeg 路径、解码帧数、分辨率、最新帧年龄 |
+| `link_status` | `link_status` | 本地工具，报告 transport / connected / reconnects / phase / recoveryActive / recoveryAttempts / nextRetryS / diagnosis（可操作错误分类） |
+| `video_status` | `video_status` | **[历史工具名]** 本地工具，报告按需取帧模式 `mode` / `captureMode` + control-only 剪贴板通道（`video=false` / `ffmpeg=None` / `clipboardWrites` / `ready` / 分辨率）；无解码帧、无 ffmpeg |
 | `intent_run` | `intent_run` | 本地工具，replay 0-1000 屏幕单位的配方步骤 |
 | `device_status` | — | **[P0-3]** 本地工具，能力协商 + 健康快照，不发板子命令 |
 | `stop` | — | **[P0-3]** 本地工具，急停：作废全部观察 + 固件 `reset` 释放 HID |
@@ -200,8 +223,8 @@ MCP `tools/call(screenshot)` 会把它转成 `{type:"image", data, mimeType}` + 
 |---|---|
 | `protocolVersion` / `serverName` / `serverVersion` | MCP 契约版本 |
 | `transport` / `mock` | `ble`（默认）/ `plain` / `mock` |
-| `link` | `link_status()` 全量（连接、重连次数、策略） |
-| `video` | `video_status()` 全量（ffmpeg、帧数、分辨率、漂移提示） |
+| `link` | `link_status()` 全量（连接、重连次数、phase / diagnosis / 后台恢复状态、策略） |
+| `video` | `video_status()` 全量（按需取帧模式、control-only 剪贴板通道、物理分辨率；无 ffmpeg / 帧数） |
 | `observation` | `ObservationStore.status()`（TTL、严格模式、活跃观察） |
 | `screen` / `calibration` | 物理像素、k、正式标定来源、分辨率不符提示 |
 | `capabilities` | 工具数、设备/本地/输入工具白名单、允许按键与修饰键、按钮、双轴 scroll、笔画预算、文本/剪贴板策略、intent 单位与步数上限、观察 TTL、急停工具名 |

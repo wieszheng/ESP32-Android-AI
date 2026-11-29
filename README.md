@@ -37,29 +37,30 @@ host/                  单一 Python 电脑侧运行时（P1 + P1-enhanced）
   cli_client.py        esp32agent 加密 CLI 协议客户端（P0-7 已字节级验证）
   config.py            实测常量：k=2.03973 / Span{530,1166} / SPEED=2
   session.py           ble（加密 CLI）/ plain（明文）/ mock 三种会话
-  frame_source.py      scrcpy 最新帧优先，adb exec-out screencap -p 回退
+  frame_source.py      按需 adb exec-out screencap -p 取帧（无视频流）
   pointer.py           Home-to-Target 相对鼠标换算与 aim 二次修正
   actions.py           14 个设备工具 → 固件命令 DSL（含 paste_text / path / circle）
   validate.py          P0-9 统一边界校验（有限数值 / 控制字符 / 长度 / intent step）
   strokes.py           G 组笔画纯数学：像素折线 → press + N 条原子 move + release
-  scrcpy.py            scrcpy-server v3.3.1 + ffmpeg 解码 + SET_CLIPBOARD
+  scrcpy.py            scrcpy-server v3.3.1 CONTROL-ONLY 剪贴板（SET_CLIPBOARD，无 ffmpeg）
+  diagnostics.py       可操作错误分类：code/phase/retryable/action/hint + instructions
   intents.py           intent_* 写入端、原子落盘、0-1000 屏幕单位 replay
   link_worker.py       全新 Python 子进程里的真实 BLE 链路（绕开 WinRT abort）
-  resilience.py        daemon 侧自动重连；被中断的设备命令不自动 replay
+  resilience.py        永久后台自愈（RECOVERY_FOREVER）；工具调用不等待 WinRT 冷却；被中断的命令不 replay
   calibration_health.py E8 标定漂移/过期/换机换分辨率告警（只读，基线存 AGENT_HOME）
   hogp_guard.py        E9 Windows HOGP 接管自动检测与中文处置建议
   observations.py      P0-2 截图→动作绑定（60 s TTL / 消费 / 作废 / 分辨率变化）
   capabilities.py      P0-3 能力协商纯数据（按键/修饰键与固件同源）
   daemon.py            MCP JSON-RPC 2.0 over stdio，28 工具（TOOLS + HANDLERS 注册表分发）
   link_guard.py        L1：串行化所有 CLI 写 + idle 探活 + 半开重试 + 连续失败阈值
-  screen_source.py     L2：消费 scrcpy 连续帧，稳态判定（帧差 / 超时如实标记）
+  screen_source.py     L2：按需连续抓帧 + 64px 指纹环，稳态判定（帧差 / 超时如实标记）
   ui_hierarchy.py      L2：只读 uiautomator dump 取 bounds + mCurrentFocus 断言
   device_session.py    L3：观察→bounds→动作→稳态→证据断言→tool_retry 闭环
   task_runner.py       L4：目标驱动编排入口（--goal / --plan / --interactive）
   __main__.py          python -m host 入口
   README.md            模块说明、运行方式、验证状态
 scripts/               P0 真机取证 + P1/E/G/P0/S 组离线守卫与真机 smoke（全部可复现）
-  setup-tools.py       C 组：校验/下载 adb、scrcpy-server、ffmpeg
+  setup-tools.py       C 组：校验/下载 adb、scrcpy-server（ffmpeg 已非必需，报 skipped）
   doctor.py            C 组：一次性只读体检（含 opt-in 串口 / BLE 探针）
   s-handlers-probe.py  S 组：注册表完整性 + 协议层解耦 + 28 工具全量分发，38/38
   d-platform-probe.py  D 组：三平台 adb 解析 / 提示 / 取证脱敏静态守卫，42/42
@@ -67,7 +68,7 @@ scripts/               P0 真机取证 + P1/E/G/P0/S 组离线守卫与真机 sm
 tests/test_probes.py   pytest 适配层：把全部离线 probe 包成 22 个用例
 .github/workflows/ci.yml Ubuntu/Windows × Py 3.10/3.12 + macOS × Py 3.12 的 lint + 离线回归
 docs/                  协议、P0 实测报告、清单、标定数据、上游协议原文、Agent 规则
-tools/                 截图证据 p0-captures/、adb、scrcpy-server、ffmpeg（多为 gitignore）
+tools/                 截图证据 p0-captures/、adb、scrcpy-server（多为 gitignore；无需 ffmpeg）
 ```
 
 ## 快速开始
@@ -96,7 +97,8 @@ python -m host                                           # 启动 MCP server（�
 python scripts/p0-7-cli.py                               # 真机 PAIR→HELLO→DATA，12/12 PASS
 python scripts/p1-smoke.py --transport plain --with-actions   # 真机无副作用 smoke
 python scripts/p1-reconnect-smoke.py                     # 杀 worker 后 daemon 自动重连，10/10
-python scripts/scrcpy-smoke.py                           # 低延迟取帧 + 中文剪贴板，22/22
+python scripts/mcp-client-smoke.py --live-loop            # 当前按需取帧契约的真机验收
+# （LEGACY，勿用于当前运行时）python scripts/scrcpy-smoke.py  # 旧 H.264/ffmpeg 视频流协议记录
 python scripts/p0-6-wake.py                              # 熄屏 wake 复测
 python scripts/calibrate.py --quick --out /tmp/calibration-check.csv   # 链路自检（不覆盖正式标定）
 python -m host.calibration_health                        # E8 真机标定健康（只读；--record 写基线）
@@ -125,7 +127,7 @@ python -m platformio run -t upload                        # Windows COM7；macOS
 python -m pip install -e ".[dev]"          # 运行依赖 + pytest / ruff
 python -m pytest -q                        # 20 项适配：把全部离线 probe 包成 pytest 用例
 python -m ruff check .                     # 全项目 lint（E4/E7/E9/F）
-python scripts/setup-tools.py --check      # 校验 adb / scrcpy-server / ffmpeg，默认离线只读
+python scripts/setup-tools.py --check      # 校验 adb / scrcpy-server（ffmpeg 报 skipped），默认离线只读
 python scripts/setup-tools.py --download   # 可选：下载 platform-tools + 90 KB scrcpy server
 python scripts/setup-tools.py --offline --json   # CI 自检：缺二进制不判失败
 python scripts/doctor.py                   # 一次性只读体检：adb/HID/bond/分辨率/密钥
@@ -134,7 +136,7 @@ python scripts/doctor.py --serial /dev/cu.usbserial-0001 --ble   # macOS 串口�
 python scripts/doctor.py --offline --json      # CI 本地自检
 ```
 
-`doctor.py` **绝不发 `adb shell input`**（所有输入只经 BLE HID），串口探针遵循 CP210x 铁律（`open()` 前 `dtr=False; rts=False`）。`.github/workflows/ci.yml` 在 Ubuntu/Windows × Py 3.10/3.12 与 macOS × Py 3.12 上跑 lint + 全量离线回归；**macOS 只覆盖离线套件**，真机 BLE 双 central 未实测（见 `docs/QUICKSTART.md`）。真机 smoke 仍需手工执行（见上节）。新机器从零上手也看 `docs/QUICKSTART.md`：三个外部二进制（`adb` / `scrcpy-server` / `ffmpeg`）都在 `.gitignore` 里，clone 后要自己装。
+`doctor.py` **绝不发 `adb shell input`**（所有输入只经 BLE HID），串口探针遵循 CP210x 铁律（`open()` 前 `dtr=False; rts=False`）。`.github/workflows/ci.yml` 在 Ubuntu/Windows × Py 3.10/3.12 与 macOS × Py 3.12 上跑 lint + 全量离线回归；**macOS 只覆盖离线套件**，真机 BLE 双 central 未实测（见 `docs/QUICKSTART.md`）。真机 smoke 仍需手工执行（见上节）。新机器从零上手也看 `docs/QUICKSTART.md`：**两个**必需外部二进制（`adb` / `scrcpy-server`）都在 `.gitignore` 里，clone 后要自己装；**ffmpeg 已不是运行时依赖**。
 
 ## P0 实测状态（OPPO Find X7 Ultra / PHY110 / ColorOS 16 / Android 16）
 
@@ -195,10 +197,10 @@ python scripts/mcp-client-smoke.py --config ~/.workbuddy/mcp.json --transport bl
 
 
 - **链路**：`ble`（默认，`...0010` 加密 CLI，首次 PAIR 后 K 落盘、重连只 HELLO）/ `plain`（`...0000` 明文调试）/ `mock`（离线）。
-- **眼睛**：`scrcpy-server v3.3.1` 以 `raw_stream=true` 输出裸 Annex-B H.264，`ffmpeg` 解码后只保留最新帧；`screenshot` 优先读内存里的帧（实测 ~0 ms），无新鲜帧或分辨率不符才回退 `adb exec-out screencap -p`（实测 539–2422 ms）。`max_size=0` 保持 1080×2376 物理像素，与标定坐标严格对齐。`video_status` 报告流水线健康度。
+- **眼睛（按需稳态取帧）**：常驻 H.264/ffmpeg 视频流已移除。`screenshot` 主动抓一小串 `adb exec-out screencap -p`（~0.5 s/帧，跑在线程池里不卡 stdio），用 64px 灰度指纹判断 UI 是否静止，只在稳态后返回最后一帧，并附 `stable` / `stabilityReason` / `meanFrameDelta` / `frameSamples` / `settledSeconds` 证据；`stable=false` 时外部 Agent 不得动作。首个 `screenshot` 就是主路径，不再有解码器冷启动回退。物理 1080×2376 像素与标定坐标严格对齐。`video_status` 现只报按需取帧模式 + control-only 剪贴板通道。
 - **手**：Home-to-Target 相对鼠标，`d=2.03973N−0.877`、`Span{530,1166}`、`SPEED=2`；按键策略严格按 `docs/p0-6-key-matrix.csv`（RECENTS 是 Alt+Tab）。
 - **中文输入**：`paste_text` 用 scrcpy control channel 的 `SET_CLIPBOARD`（type 9，`paste=0`，**只写剪贴板数据**）把 UTF-8 文本送进手机，再由 BLE HID 发 `Ctrl+V` 完成粘贴。`type_text` 仍只走 ASCII HID 键盘。adb/scrcpy **全程不注入输入事件**。
-- **断连自动重连**：真实 BLE 链路放进全新 Python 子进程（WinRT 同进程重连会 `ERROR_OPERATION_ABORTED`），daemon 检测到断连自动拉起新 worker；`link_status` 报告重连次数。被中断的设备命令**不自动 replay**（无法判断板子是否已执行，避免双点击），返回 `command NOT replayed -- retry`。
+- **断连自动重连（永久后台自愈）**：真实 BLE 链路放进全新 Python 子进程（WinRT 同进程重连会 `ERROR_OPERATION_ABORTED`），daemon 检测到断连自动拉起新 worker；`RECOVERY_FOREVER` 后台循环带 capped backoff 持续重试到连上，**不再有 `reconnect exhausted` 永久放弃**。ACL 冷却 / WinRT 冷启动只在后台支付，**工具调用立即返回可操作错误、绝不干等**；`link_status` 报告 `phase` / `recoveryActive` / `nextRetryS` / `diagnosis`，板子离线时 MCP 连接始终可用。被中断的设备命令**不自动 replay**（无法判断板子是否已执行，避免双点击），返回 `command NOT replayed -- retry`。
 - **`intent_*` 写入端**：`intent_save` / `intent_delete` / `intent_run` / `intent_export` / `intent_import`，原子写 `intents.json`，步骤用 0-1000 屏幕单位、保存时即校验。
 - **P0-9 边界**：`host/validate.py` 统一拒绝 NaN/Inf、控制字符、命令注入、超长文本、非法 intent step，并在发往固件前做最终长度/控制字符检查。
 - **E 组真机覆盖（2026-11-28）**：`paste_text` 支持中文长文本与**多行**（剪贴板是二进制长度前缀消息，LF/TAB/CR 合法；`type_text` 仍严格拒绝所有控制字符）；`intent_*` / `video_status` 有真机端到端 smoke；断连压力 3 轮 + bond 长期保持；标定漂移/过期/换机换分辨率自动告警；Windows HOGP 接管自动检测并给出「忘记设备 / 独立 dongle」建议。

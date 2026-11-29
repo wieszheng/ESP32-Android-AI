@@ -42,9 +42,17 @@
 
   `pointer.Screen` 已经是这个形状，直接实现即可。
 
+> **现状注记（2026-11-29 重构）**：下面的 P2「低延迟档」已被**整体移除**。
+> 常驻 H.264/ffmpeg 视频流带来冷启动首帧回退、HOGP takeover 后 0 帧、
+> ~100 MiB 依赖与动画中间帧问题。当前运行时回到 **P1 按需取帧**，但加了
+> 稳态判定（连续 screencap + 64px 指纹环），见 `host/screen_source.py`；
+> `host/scrcpy.py` 只剩 `video=false audio=false control=true` 的
+> CONTROL-ONLY 剪贴板通道。本节保留为**上游 wire format 的历史实测记录**
+> （`raw_stream=true` 的裸 Annex-B H.264 协议结论仍然正确），不再是运行时说明。
+
 - 新增 `internal/video/scrcpy.go`，两档实现：
   - **P1 简单档**：`adb exec-out screencap -p` 循环取帧（PNG，约 200–500 ms/帧，零依赖，先把闭环跑通）。
-  - **P2 低延迟档（已由 `host/scrcpy.py` 实现，2026-11-28 真机 22/22）**：不用 `scrcpy` 客户端二进制，直接把 `scrcpy-server-v3.3.1` push 到 `/data/local/tmp/scrcpy-server.jar`，以 `app_process` 启动，`tunnel_forward=true` 依次 accept `video → control` 两个 socket（本工程 `audio=false`），码流交给 ffmpeg 解码。**v3.3.1 实测结论（已读上游 `Streamer.java` / `Options.java` 源码确认）**：
+  - **P2 低延迟档（已由 `host/scrcpy.py` 实现，2026-11-28 真机 22/22；**2026-11-29 已移除**）**：不用 `scrcpy` 客户端二进制，直接把 `scrcpy-server-v3.3.1` push 到 `/data/local/tmp/scrcpy-server.jar`，以 `app_process` 启动，`tunnel_forward=true` 依次 accept `video → control` 两个 socket（本工程 `audio=false`），码流交给 ffmpeg 解码。**v3.3.1 实测结论（已读上游 `Streamer.java` / `Options.java` 源码确认）**：
     - `raw_stream=true` 会同时关掉 `sendDeviceMeta` / `sendFrameMeta` / `sendDummyByte` / `sendCodecMeta`，剩下的是**裸 Annex-B H.264**（`00000001 67...` 起始码 + SPS/PPS），**不是 4 字节长度前缀的 NAL，也没有 12 字节 video header**。旧版本里「64-bit codec metadata / 4B length prefix」的说法是错的，ffmpeg 直接用 `-f h264 -i pipe:0` 即可。
     - 非 `raw_stream` 时 `writeVideoHeader()` 才是 12 字节 `codec id + width + height`（大端），`writeFrameMeta()` 是 `ptsAndFlags(8B) + packetSize(4B)`；本工程不走这条路径。
     - `cleanup=false` 必须显式设置：v3.3.1 默认 `cleanup=true` 会在退出时 `CleanUp.unlinkSelf()` 删掉设备上的 jar，是早期 `Aborted rc=134` 的根因之一。

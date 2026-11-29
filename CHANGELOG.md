@@ -8,7 +8,63 @@ Version numbers track `host/config.py::SERVER_VERSION` / `pyproject.toml`.
 
 ## [Unreleased]
 
+### Changed
+
+- **Removed the always-on H.264/ffmpeg video pipeline (2026-11-29)**. The
+  runtime used to keep `scrcpy-server` + `adb forward` + an ffmpeg decoder +
+  a video socket + three threads alive at 30 fps and consume that *stream* as
+  a *snapshot*. That produced a cold-start race (the first `screenshot`
+  always fell back to `screencap`), "0 decoded frames" after a Windows HOGP
+  takeover, a ~100 MiB ffmpeg binary dependency, and arbitrary animation
+  mid-frames. `host/scrcpy.py` is now a **CONTROL-ONLY** clipboard channel
+  (`video=false audio=false control=true`); `latest_frame()` returns None and
+  `find_ffmpeg()` is a no-op shim. Frames are captured **ON DEMAND** via
+  `adb exec-out screencap -p` in `host/screen_source.py`: a short burst is
+  compared by 64px grey fingerprint and returned only once N consecutive
+  frames are stable, otherwise with `stable=false` + a `STALE` warning.
+  Captures run in `asyncio.to_thread` so a screenshot never blocks the MCP
+  stdio loop. `video_status` is kept as a legacy tool name (28-tool contract
+  unchanged) and now reports the capture mode + control-channel health.
+  `setup-tools.py --check` reports ffmpeg as `skipped / not required`.
+  Historical `scrcpy-smoke.py` / `scrcpy-probe.py` are marked LEGACY.
+
+### Added
+
+- **`initialize.instructions` + actionable errors (2026-11-29)**. The
+  observe -> one action -> confirm loop is now embedded in the MCP protocol
+  itself (following the upstream `esp32agent mcp` design), including
+  "do not act when `stable=false`". `host/diagnostics.py` is a pure-function
+  classifier mapping `link down` / HOGP takeover / missing pairing / WinRT
+  cold start / ACL cooldown / adb offline into
+  `{code, phase, retryable, action, hint}`. `tools/call` errors append a
+  `{"diagnosis": ...}` content part; `link_status` carries the same object
+  plus `phase` / `recoveryActive` / `recoveryAttempts` / `nextRetryS`.
+  MCP `screenshot` now exposes `ScreenSource.capture_stable()` evidence
+  (`stable`, `stabilityReason`, `meanFrameDelta`, `frameSamples`,
+  `settledSeconds`, `captureMode`) instead of a blind screencap.
+
 ### Fixed
+
+- **"Waiting for cooldown while using it" and "MCP connected but board
+  permanently offline" (2026-11-29)**. `ResilientSession.command()` used to
+  `await` the whole reconnect loop inside a tool call, so the 5 s WinRT ACL
+  cooldown and 13-45 s cold start were paid on the request path; and
+  `_reconnect_loop()` gave up forever after `MAX_ATTEMPTS` with
+  `reconnect exhausted`, so a board that came back minutes later was never
+  reconnected without a human restart. Now `RECOVERY_FOREVER` runs a capped
+  backoff in the background until connected or `close()`, tool calls NEVER
+  wait for hardware (`TOOL_CALL_RECOVERY_WAIT_S=0`), real `WorkerBackend`s
+  are never reopened on a tool call, and a down link returns an actionable
+  error immediately while recovery continues. `LinkState` gained
+  `phase` / `recoveryActive` / `nextRetryS` / `diagnosis` and
+  `policy.cooldown_paid_on_tool_calls=False`. OS-level ACL cooldown and HOGP
+  takeover remain facts, but are paid only in the background and explicitly
+  diagnosed; the MCP connection no longer closes, times out or degrades
+  permanently because of them. Guards: `mcp-degraded-probe.py` 12 -> 25,
+  `p0-89-probe.py` 81 -> 83, `mcp-client-smoke.py` 26 -> 29,
+  `l1l4-probe.py` 51 -> 53, `p1c-probe.py` 56 -> 58, `e-probe.py` 84 -> 86,
+  `d-platform-probe.py` 42 -> 44. No firmware change, no 28-tool contract
+  change, adb still read-only.
 
 - **MCP `initialize` no longer times out (2026-11-29)**: after the
   offline-board fix, clients reported `MCP initialize timed out for
