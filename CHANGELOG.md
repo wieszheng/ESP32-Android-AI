@@ -8,6 +8,20 @@ Version numbers track `host/config.py::SERVER_VERSION` / `pyproject.toml`.
 
 ## [Unreleased]
 
+### Fixed
+
+- **MCP server no longer dies when the board is offline (2026-11-29)**:
+  trusting `androidagent` in an MCP client while the ESP32 link was in
+  Windows HOGP takeover produced `MCP error -32000: Connection closed`.
+  `ResilientSession.start()` raised `CommandError` out of `daemon._amain()`
+  before the stdio server could answer `initialize`. It now stays alive in
+  a degraded state (`connected=false` plus the real cause), tool calls fail
+  explicitly with "link down", and the background reconnect loop recovers
+  the link automatically. Guarded by `scripts/mcp-degraded-probe.py`
+  (10/10) and wired into pytest (21 -> 22). The MCP config now uses an
+  absolute Python path because the system Python 3.12 lacks `bleak`.
+  No firmware change, no 28-tool contract change, adb still read-only.
+
 ### Added
 
 - **MCP client integration acceptance (2026-11-29)**: `scripts/mcp-client-smoke.py`

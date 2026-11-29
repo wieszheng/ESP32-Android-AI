@@ -49,8 +49,8 @@
 
 ```bash
 python -m ruff check .
-python -m pytest -q                              # 20/20
-PYTHONIOENCODING=cp1252 python -m pytest -q      # 20/20，模拟 Windows CI
+python -m pytest -q                              # 22/22
+PYTHONIOENCODING=cp1252 python -m pytest -q      # 22/22，模拟 Windows CI
 python scripts/p1-probe.py                       # 62/62
 python scripts/p1b-probe.py                      # 73/73
 python scripts/p1c-probe.py                      # 56/56
@@ -63,6 +63,7 @@ python scripts/s-handlers-probe.py               # 38/38
 python scripts/d-platform-probe.py               # 42/42（三平台路径 / 提示守卫）
 python scripts/l1l4-probe.py                     # 45/45（L1-L4 架构守卫，含 mock 端到端）
 python scripts/mcp-client-smoke.py               # 24/24（真·MCP client stdio 握手，非 in-process）
+python scripts/mcp-degraded-probe.py             # 10/10（板子离线时 MCP server 仍存活）
 python scripts/e9-hogp-check.py --offline        # 11/11
 python scripts/g-stroke-smoke.py --transport mock # 25/25
 python -m host.cli_client --vectors docs/upstream-cli-vectors.json  # 20/20
@@ -275,6 +276,19 @@ Windows runner 的 cp1252 是**故意保留**的 hostile-locale 回归环境，�
   TimeoutError`，需系统蓝牙「忘记 ESP32 Agent 948C」再等重广播）。属
   系统级 BTHPORT 缓存，**不是接入或 host 代码缺陷**；验收脚本失败时会把
   server stderr 完整打到 `[NOTE]`，别误判成协议问题。
+- **MCP server 的存活不得依赖真机在线**（2026-11-29 点 Trust 报
+  `MCP error -32000: Connection closed` 的根因）：`Runtime.start()` →
+  `R.connect()` → `ResilientSession.start()` 原本在初始连不上板子时抛
+  `CommandError`，而 `daemon._amain()` 和 stdio server 是**同一个进程**，
+  于是 `initialize` 都来不及回，client 只看到连接关闭。已改为降级存活：
+  `connected=false` + 真实原因、`command()` 明确报 `link down`、
+  `auto_reconnect=True` 时后台重连自愈。守卫 `scripts/mcp-degraded-probe.py`。
+  板子离线时 server 仍需等一次 worker ready 超时（实测 13.4 s）才 ready。
+- **`mcp.json` 的 `command` 必须写 Python 绝对路径**：本机系统 Python 3.12
+  没装 `bleak`，只有 WorkBuddy 内置解释器
+  （`~/.workbuddy/binaries/python/versions/3.13.12/python.exe`）有完整依赖；
+  `"python"` 解析到哪个取决于客户端进程 PATH。另外 client 在连接失败后
+  会给条目写 `"disabled": true`，修好后要手动去掉再重新 Trust。
 
 ## 13. 仓库 / 发布
 

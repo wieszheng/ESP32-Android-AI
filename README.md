@@ -87,7 +87,8 @@ python scripts/p0-status-probe.py                        # P0-3 device_status / 
 python scripts/s-handlers-probe.py                       # S 级注册表 / 协议层解耦守卫，38/38
 python scripts/d-platform-probe.py                      # D 级三平台守卫，42/42
 python scripts/l1l4-probe.py                            # L1-L4 架构守卫 + mock 端到端，45/45
-python -m pytest -q                                      # 20 项适配：一把跑完全部离线 probe
+python scripts/mcp-degraded-probe.py                     # 板子离线时 MCP server 仍存活，10/10
+python -m pytest -q                                      # 22 项适配：一把跑完全部离线 probe
 python -m ruff check .                                   # 全项目 lint
 python -m host                                           # 启动 MCP server（默认 ble 加密通道）
 
@@ -165,13 +166,19 @@ python scripts/doctor.py --offline --json      # CI 本地自检
 {
   "mcpServers": {
     "androidagent": {
-      "command": "python",
+      "command": "<Python 解释器绝对路径>",
       "args": ["-m", "host"],
       "cwd": "<项目根目录绝对路径>"
     }
   }
 }
 ```
+
+`command` **不要写裸 `python`**：MCP client 进程的 PATH 未必指向装了
+`bleak` 的那个解释器（本机系统 Python 3.12 就没有），写绝对路径最稳。
+客户端在连接失败后会给条目写 `"disabled": true`，修好后需手动去掉再
+重新 Trust。板子离线时 server 仍降级存活（`connected=false` + 真实原因，
+后台自动重连），不会再把连接整个关掉。
 
 默认走 `ble` 加密通道（可用环境变量 `ANDROID_AGENT_TRANSPORT=mock|plain|ble` 切换）。接入验收用真·MCP client 走完整 stdio 握手，不是 in-process RPC：
 
@@ -255,8 +262,8 @@ focus / node / stable，**工具返回 ok 不等于 UI 响应**。stdio 读写�
 | 检查 | 结果 |
 |---|---|
 | `python -m ruff check .` / `py_compile` | 全绿 |
-| `python -m pytest -q`（20 项适配，正常 + cp1252） | **20/20 · 全绿** |
-| 14 项离线 probe（含 `l1l4-probe.py` 45/45） | 全部通过 |
+| `python -m pytest -q`（22 项适配，正常 + cp1252） | **22/22 · 全绿** |
+| 全部离线 probe（含 `l1l4-probe.py` 45/45、`mcp-client-smoke.py` 24/24、`mcp-degraded-probe.py` 10/10） | 全部通过 |
 | `python -m host.task_runner --goal` （mock 端到端） | **5/5 步 · ok=true · 1.09 s** |
 | 上游 CLI 黄金向量 | **20/20** |
 

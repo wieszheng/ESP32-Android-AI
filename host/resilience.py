@@ -305,7 +305,26 @@ class ResilientSession:
         self.status: dict = {}
 
     async def start(self) -> "ResilientSession":
-        await self._open(initial=True)
+        """Never let an offline board take down the caller.
+
+        `_amain()` serves MCP over stdio in this same process. Raising here
+        used to kill the server before it could answer `initialize`, which
+        MCP clients report as "MCP error -32000: Connection closed". A link
+        can legitimately be unavailable at startup (board off, Windows HOGP
+        takeover, WinRT cold start), so stay up in a degraded state and let
+        the reconnect loop bring it back in the background. `command()`
+        already waits for an in-flight recovery or triggers `_open()` itself,
+        and reports "link down" explicitly until the board is reachable.
+        """
+        try:
+            await self._open(initial=True)
+        except CommandError as e:
+            self.state.connected = False
+            self.state.last_error = f"{type(e).__name__}: {e}"
+            if self.state.auto_reconnect and (
+                    self._reconnect_task is None or self._reconnect_task.done()):
+                self._reconnect_task = asyncio.create_task(
+                    self._reconnect_loop(self.state.last_error))
         return self
 
     async def _open(self, initial: bool = False) -> None:
