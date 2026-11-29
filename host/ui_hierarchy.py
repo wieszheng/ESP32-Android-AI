@@ -178,8 +178,18 @@ class UiHierarchy:
     def find(self, *, text: str = "", resource_id: str = "",
              content_desc: str = "", package: str = "",
              clickable: bool | None = None,
-             index: int = 0) -> Node | None:
-        """Selector over the live tree. All terms are substring matches (AND)."""
+             index: int | None = None) -> Node | None:
+        """Selector over the live tree. All terms are substring matches (AND).
+
+        Real launcher trees repeat the same label on a full-screen container,
+        a TextView label and the icon itself. `index=0` picked the container:
+        the first real-device verification resolved 文件夹：常用应用 to
+        (786,1006) -- the centre of a 2x2 grid container -- and opened
+        Toutiao instead of the folder. With no explicit `index`, prefer the
+        SMALLEST CLICKABLE hit (the actual tappable widget); fall back to the
+        smallest hit overall so `node_present` still sees plain text nodes.
+        Callers that really want ordering can pass `index` explicitly.
+        """
         hits = []
         for n in self.nodes():
             if text and text not in n.text:
@@ -193,7 +203,17 @@ class UiHierarchy:
             if clickable is not None and n.clickable != clickable:
                 continue
             hits.append(n)
-        return hits[index] if index < len(hits) else None
+        if not hits:
+            return None
+        if index is not None:
+            return hits[index] if index < len(hits) else None
+
+        def area(n: Node) -> int:
+            l, t, r, b = n.bounds
+            return (r - l) * (b - t)
+
+        clickable_hits = [n for n in hits if n.clickable]
+        return min(clickable_hits or hits, key=area)
 
     def center_of(self, selector: dict) -> tuple[int, int] | None:
         """Resolve a selector to a PHYSICAL-PIXEL point, never an eyeball."""

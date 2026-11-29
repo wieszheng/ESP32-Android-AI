@@ -165,6 +165,32 @@ async def l2() -> None:
     except Exception as e:  # noqa: BLE071
         ck("L2 real-device dump trailing echo is stripped", False, repr(e))
 
+    # Real launcher tree: the SAME label appears on a 2x2 grid container
+    # (centre 786,1006 -- the point that opened Toutiao on hardware), a plain
+    # TextView label, and the actual clickable icon. index=0 used to pick the
+    # container; the smallest clickable hit is the icon centre (700,980).
+    launcher = ("<?xml version='1.0' encoding='UTF-8'?><hierarchy rotation=\"0\">"
+                "<node index=\"0\" text=\"\" content-desc=\"文件夹：常用应用\""
+                " class=\"android.widget.FrameLayout\" package=\"com.android.launcher\""
+                " clickable=\"true\" bounds=\"[540,736][1032,1276]\"/>"
+                "<node index=\"1\" text=\"常用应用\" content-desc=\"\""
+                " class=\"android.widget.TextView\" package=\"com.android.launcher\""
+                " clickable=\"false\" bounds=\"[600,1030][900,1080]\"/>"
+                "<node index=\"2\" text=\"常用应用\" content-desc=\"文件夹：常用应用\""
+                " class=\"android.widget.TextView\" package=\"com.android.launcher\""
+                " clickable=\"true\" bounds=\"[620,900][780,1060]\"/>"
+                "</hierarchy>UI hierchary dumped to: /dev/tty\n").encode("utf-8")
+
+    def fake_launcher(args, timeout):
+        return subprocess.CompletedProcess(args, 0, stdout=launcher, stderr=b"")
+
+    real_launcher = UiHierarchy(runner=fake_launcher)
+    by_desc = real_launcher.center_of({"content_desc": "文件夹：常用应用"})
+    by_text = real_launcher.center_of({"text": "常用应用"})
+    ck("L2 selector picks smallest clickable, not the grid container",
+       by_desc == (700, 980) and by_text == (700, 980)
+       and by_desc != (786, 1006), f"desc={by_desc} text={by_text}")
+
     scrcpy_src = (ROOT / "host" / "scrcpy.py").read_text(encoding="utf-8")
     ck("L2 scrcpy keeps a fingerprint ring, latest_frame unchanged",
        "_fp_history" in scrcpy_src and "def latest_frame" in scrcpy_src
