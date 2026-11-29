@@ -59,6 +59,33 @@ Version numbers track `host/config.py::SERVER_VERSION` / `pyproject.toml`.
   refused), so e6 / g-stroke smoke was not re-run; E9 GATT discovery hit the
   known WinRT timeout and produced its Chinese advice.
 
+### Changed
+
+- **Architecture S-level (host-side only, zero contract change)**:
+  - S-1: `Runtime.call`'s 5 special short-circuits, 14-branch `if/elif` chain
+    and the `_local_call` dispatcher are replaced by a single `HANDLERS`
+    registry (`ToolHandler`: `fn` / `kind` / `binds` / `content`).
+    `DEVICE_TOOLS`, `LOCAL_TOOLS`, `INPUT_TOOLS`, `ASYNC_LOCAL_TOOLS` and the
+    `observation_id` schema injection are now DERIVED from `HANDLERS`, so
+    adding a tool takes exactly two edits (`TOOLS` + `HANDLERS`). All four
+    public sets keep their exact previous values; the 28-tool surface,
+    observation validation / consumption, history and `intent_run` replay
+    semantics are unchanged.
+  - S-2: `screenshot`'s text+image content shaping moved to
+    `format_tool_content()`; `MCPServer.handle` no longer names a business tool.
+    Output bytes are identical.
+  - S-3: new root `AGENTS.md` moves the hard-won operational rules (CP210x
+    DTR/RTS, `unpair-cli` vs `unpair`, plain-channel newline, Windows LF line
+    endings, per-edge strokes, WinRT cold start / HOGP takeover, MCP stdio
+    UTF-8 on both ends, scrcpy / calibration constants) out of chat memory
+    into the repository.
+  - New offline guard `scripts/s-handlers-probe.py` (38/38): registry
+    completeness, derived sets, schema injection, static assertions that the
+    protocol layer is decoupled, pure `format_tool_content` tests, and a live
+    dispatch of all 28 tools through the mock daemon. Wired into the pytest
+    adapter (16 -> 17). `ruff check .` clean, `pytest -q` 17/17 in both normal
+    and cp1252 locales. No firmware change / re-flash.
+
 ### Fixed
 
 - **MCP stdio is explicitly UTF-8 on both ends** (the first real CI run exposed

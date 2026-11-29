@@ -127,6 +127,26 @@ MCP `tools/call(screenshot)` 会把它转成 `{type:"image", data, mimeType}` + 
 - 请求按到达顺序串行处理，保证「截图一定跟在它前面的 tap 之后」。
 - `tools/call` 的错误以 `result.isError = true` 返回，不用 JSON-RPC error。
 
+## 工具分发注册表（架构 S 级，2026-11-29）
+
+`host/daemon.py` 里 `TOOLS` 是对外 schema（28 工具），`HANDLERS` 是每个工具
+如何产出 data 的注册表；**新增工具只需改这两处**。
+`DEVICE_TOOLS` / `LOCAL_TOOLS` / `INPUT_TOOLS` / `ASYNC_LOCAL_TOOLS`
+以及 `observation_id` 的 schema 注入全部由 `HANDLERS` 派生，不再手抄列表。
+
+| `ToolHandler` 字段 | 含义 |
+|---|---|
+| `fn` | `(rt, args) -> dict` 或 awaitable；`Runtime.call` 统一 `await` |
+| `kind` | `device` 才写入 `history.jsonl`；`local` 是纯配置读写 |
+| `binds` | 发 HID 报告前必须通过 `ObservationStore.validate()`；成功后消费 |
+| `content` | `image` 走 text + image 两段 content，由 `format_tool_content()` 定型 |
+
+`Runtime.call` 只做通用编排（查表 → 校验观察 → 调 handler → 成功消费 →
+设备工具记 history），**不含任何 `if name == ...` 业务分支**；`MCPServer.handle`
+是纯协议层，不认识业务工具名。离线守卫 `scripts/s-handlers-probe.py`（38/38）
+静态断言注册表完整性、协议层解耦，并在 mock 下把 28 个工具全部分发一遍。
+契约（28 工具、输出字节、observation / history / intent 语义）完全不变。
+
 ## Observation 契约（P0-2，2026-11-29）
 
 参考 `shenlan-ai/esp32-android-agent`：截图与动作必须绑定，避免「拿旧截图点错
@@ -154,8 +174,10 @@ MCP `tools/call(screenshot)` 会把它转成 `{type:"image", data, mimeType}` + 
 会报告当前模式。`intent_run` 是显式批量编排，内部步骤跳过绑定校验。
 
 实现：`host/observations.py`（纯状态与纯决策，可注入 `now` 做离线断言）、
-`host/daemon.py::Runtime.call()`。离线守卫 `scripts/p0-observation-probe.py`
-（38/38，含严格模式与 intent 回放兼容性）。
+`host/daemon.py::Runtime.call()`（S 级后由 `HANDLERS` 注册表统一分发，是否在
+发 HID 报告前校验由 `ToolHandler.binds` 决定）。离线守卫
+`scripts/p0-observation-probe.py`（38/38，含严格模式与 intent 回放兼容性）
+与 `scripts/s-handlers-probe.py`（38/38，注册表完整性）。
 
 ## 能力协商与急停（P0-3，2026-11-29）
 

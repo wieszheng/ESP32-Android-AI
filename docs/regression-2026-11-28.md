@@ -503,3 +503,44 @@ scrcpy-server-v3.3.1 90,788 B / ffmpeg 9.0.2）；`doctor.py --offline --json` P
 E7 `--screen-cycle` / `--dual-drop` 人工配合段、P0-7 完整 verdict（环境稳定时补跑）、
 手机重新在线后补跑 e6 / g-stroke 真机 smoke；P1 的接口抽象（`ScreenSource` /
 `Controller` / `DeviceSession`）、Web 工作台与 `TaskRunner` 属后续产品决策。
+
+## 架构 S 级：注册表 / 协议层解耦 / AGENTS.md（2026-11-29）
+
+差距分析后的第一批零风险收敛，**只改电脑侧 Python 与文档，未动固件、
+未重新烧录**，28 工具契约字节级不变。
+
+| 步骤 | 提交 | 内容 |
+|---|---|---|
+| S-1 注册表 | `6f8822e` | `Runtime.call` 的 5 个特殊短路 + 14 分支 `if/elif` + `_local_call` 合并为 `HANDLERS`；四个分类集合与 `observation_id` 注入改为派生；加工具从 4~5 处变 2 处 |
+| S-2 协议层 | `6f8822e` | `screenshot` content 定型移到 `format_tool_content()`，`MCPServer.handle` 不认识业务工具名 |
+| S-3 AGENTS.md | 同批文档提交 | 把串口 / BLE / 加密 CLI / 笔画 / scrcpy / stdio 编码等铁律从会话记忆搬进仓库 |
+
+### 离线验收
+
+`python -m ruff check .` 全绿；`python -m pytest -q` **17/17**（新增
+`s-handlers-probe.py` 38/38 一项），`PYTHONIOENCODING=cp1252 python -m pytest -q`
+同样 **17/17**。改造前基线为 16/16 正常 + 16/16 cp1252、
+`p1 62/62 · p1b 73/73 · p1c 56/56 · p0-89 81/81 · e 84/84 · g 130/130 ·
+p0-obs 38/38 · p0-status 40/40 · e9 11/11 · g-stroke 25/25 · 向量 20/20`；
+改造后逐项复跑全部保持原计数。
+
+`s-handlers-probe.py` 38 条断言覆盖：注册表与 `TOOLS` 一一对应、派生集合
+（14/14/12 与 `{intent_run, link_status, stop}`）、schema 注入、协议层解耦的
+源码静态断言、`format_tool_content` 纯函数、mock 下 28 个工具全量分发、
+local 不写 history / device 写 history、unknown tool 与 missing argument
+的错误语义。
+
+### 语义等价核对
+
+- observation 校验仍在**任何 HID 报告发出之前**；失败不消费、成功才消费。
+- `intent_run` 回放仍用 `internal=True` 跳过绑定；`stop` 仍只发 `reset`。
+- `device_status` 仍是本地只读；`link_status` / `video_status` 等短路工具
+  仍不写 history；设备工具仍写 history。
+- `tools/call` 的 content 段数与 JSON 字节完全不变（screenshot 两段、
+  其余一段、`ensure_ascii=False`）。
+
+### 仍待做（与上一节相同）
+
+E7 人工段、P0-7 verdict、手机在线后的真机 smoke；A 级（`DeviceSession` /
+拆 `Actions` / 统一坐标域）与 B 级（Web 工作台 / `TaskRunner`）属产品决策，
+未拍板不做。

@@ -26,7 +26,8 @@ python scripts/g-stroke-smoke.py --transport ble     # 真机：双轴 scroll + 
 python scripts/g-stroke-smoke.py --transport mock    # 离线契约（不连真机），25/25
 python scripts/p0-observation-probe.py               # P0-2 observation 契约，38/38
 python scripts/p0-status-probe.py                    # P0-3 device_status / stop，40/40
-python -m pytest -q                                  # 14 项适配：一把跑完全部离线 probe
+python scripts/s-handlers-probe.py                   # S 级注册表 / 协议层解耦守卫，38/38
+python -m pytest -q                                  # 17 项适配：一把跑完全部离线 probe
 python -m ruff check .                               # 全项目 lint（pyproject.toml 配置）
 python scripts/setup-tools.py --check                # 外部二进制只读校验
 python scripts/doctor.py --serial COM7               # C 组只读体检（串口探针 opt-in）
@@ -64,7 +65,7 @@ python scripts/doctor.py --serial COM7               # C 组只读体检（串�
 | `hogp_guard.py` | E9：从 GATT 服务/特征 UUID 判定 Windows HOGP 接管，失败时给出「忘记设备 / 独立 dongle」中文建议；纯函数可离线断言 | `docs/p0-findings.md` |
 | `observations.py` | P0-2：截图→动作绑定的有界内存存储（60 s TTL、消费/作废/过期/分辨率变化），纯决策可注入 `now` | `docs/daemon-protocol.md` |
 | `capabilities.py` | P0-3：能力协商的纯数据（允许按键/修饰键与固件 `kKeyNames[]` / `pressCombo()` 同源，由 `p0-status-probe.py` 静态比对） | `firmware/src/command.cpp` |
-| `daemon.py` | MCP JSON-RPC 2.0 over stdio，**28 工具（14 设备 + 14 本地）**，stdout 只出 JSON-RPC；observation 校验/消费、能力协商与急停都在此编排 | `docs/daemon-protocol.md`、`docs/agent-rules.md` |
+| `daemon.py` | MCP JSON-RPC 2.0 over stdio，**28 工具（14 设备 + 14 本地）**；`TOOLS` 是 schema、`HANDLERS` 是分发注册表（`ToolHandler`：`fn`/`kind`/`binds`/`content`），四个分类集合与 `observation_id` 注入均从注册表派生；`format_tool_content()` 负责 content 定型，`MCPServer.handle` 不认识业务工具名；stdout 只出 JSON-RPC | `docs/daemon-protocol.md`、`docs/agent-rules.md`、`../AGENTS.md` |
 | `__main__.py` | `python -m host` 入口 | — |
 
 ### 28 个工具
@@ -110,6 +111,7 @@ P0 组新增 / 扩展（2026-11-29，+2 本地工具 → 28，纯 host 侧、未
 - **笔画必须逐边下达**：固件 `movePaced()` 把一条 move 匀速走成直线，因此 `circle` 的每条边都是独立命令；`STROKE_MAX_COMMANDS=64` 必须 ≥ `CIRCLE_MAX_SEGMENTS+1`，否则默认 36 段圆会被预算误杀。超屏坐标夹到物理边界，长边拆分而不 clamp（clamp 会静默压扁图形）。
 - **观察绑定先于动作**：带 `observation_id` 的输入动作必须先通过 `ObservationStore.validate()`；默认宽松（不传 id 与旧版一致），严格模式由环境变量开启。`screenshot` 会作废旧观察，成功输入会消费它，所以「一图一动作」不是建议而是契约。
 - **急停只释放、不注入**：`stop` 唯一发出的固件命令是 `reset`（释放所有 HID 状态 + 清 `holdUntil`）。不要给急停加 `home` / `click` / `key`，也不要让它断开 BLE 链路；链路断开时的释放由 P0-8 负责。
+- **加工具只改两处**：`TOOLS`（对外 schema）+ `HANDLERS`（怎么产出 data）。`DEVICE_TOOLS` / `LOCAL_TOOLS` / `INPUT_TOOLS` / `ASYNC_LOCAL_TOOLS` 与 `observation_id` schema 注入都从 `HANDLERS` 派生，**不要再手抄一份列表**，也不要往 `Runtime.call` 里加 `if name == ...` 分支；`s-handlers-probe.py` 会在漏注册时立刻报错。图片类结果用 `content="image"` 标记，不要改 `MCPServer`。完整约定见根 `AGENTS.md`。
 
 ## 验证状态
 
@@ -120,7 +122,8 @@ P0 组新增 / 扩展（2026-11-29，+2 本地工具 → 28，纯 host 侧、未
 - smoke 时手机处于 `Dozing`，`screenshot` 正确返回 `screenOff=true`；随后 `wake` 使 `mLastWakeTime` 更新，屏幕点亮后按超时自动熄灭，闭环成立。
 - **E 组（2026-11-28 真机）**：`e6-tools-smoke.py` **56/56**（中文短/长文本、多行、emoji、NUL/超长拒绝、`intent_*` 全流程、`video_status`、`history_show`、scrcpy 日志 `Device clipboard set`）；`e7-link-stress.py --rounds 3` **32/32**（3 轮 kill worker 自动恢复、新 PID、`reconnects=3`、bond 与 HID 保持、一次观测到 `peers=2`）；`e9-hogp-check.py --transport ble` 真机 20 个服务/特征完整、`takeover=false`；`python -m host.calibration_health` 探测 PHY110 / 1080×2376 并写入基线。离线 `e-probe.py` **84/84**、`e9-hogp-check.py --offline` **11/11**。
 - **G 组（2026-11-29 真机）**：`g-probe.py` 离线 **130/130**（固件/宿主预算同源、HID 描述符 AC Pan、命令序列录制、失败注入后仍 release、几何守恒、越界拒绝、intent 归一化）；`g-stroke-smoke.py --transport ble` 真机 **29/29**（双轴 scroll 含 pan 边界/clamp/默认 0、path 2 段、circle 36/8 段、非法参数拒绝、intent dry-run、history、HID 与 bond 保持），前后截图的「指针位置」叠加层可见 `dX: -400.2` 与蓝色轨迹；`--transport mock` 离线 **25/25**。全程未改固件、未重新烧录。
-- **P0 三步（2026-11-29）**：工程基座 `pyproject.toml` / LICENSE / NOTICE / CHANGELOG / tag `v0.2.0` / pytest 适配 / ruff / CI / C 组 `setup-tools.py` + `doctor.py`（`pytest -q` 14/14、`ruff check .` 全绿、`doctor --offline` PASS）；observation 契约 `p0-observation-probe.py` **38/38**；能力协商与急停 `p0-status-probe.py` **40/40**。**真机 ble 验证**：daemon `ready transport=ble tools=28`、`device_status` `connected=true` / `toolCount=28`、`stop` 发 `reset` 后 `released=true` / `error=null` / `linkConnected=true`。手机 adb 当时不在线（无线拒绝、USB 未接），故 e6 / g-stroke 等依赖手机的 smoke 本轮未重跑；`e9 --transport ble` 的 GATT 发现撞 WinRT 瞬时抖动超时（已按 E9 给出中文建议），与纯 host 侧改动无关。串口 `doctor --serial COM7` 只读探针返回 `1 info => ok {"fw":"0.1.0","board":"esp32-wroom32e"}`。
+- **P0 三步（2026-11-29）**：工程基座 `pyproject.toml` / LICENSE / NOTICE / CHANGELOG / tag `v0.2.0` / pytest 适配 / ruff / CI / C 组 `setup-tools.py` + `doctor.py`（当时 `pytest -q` 14/14、`ruff check .` 全绿、`doctor --offline` PASS；S 级后 17/17）；observation 契约 `p0-observation-probe.py` **38/38**；能力协商与急停 `p0-status-probe.py` **40/40**。**真机 ble 验证**：daemon `ready transport=ble tools=28`、`device_status` `connected=true` / `toolCount=28`、`stop` 发 `reset` 后 `released=true` / `error=null` / `linkConnected=true`。手机 adb 当时不在线（无线拒绝、USB 未接），故 e6 / g-stroke 等依赖手机的 smoke 本轮未重跑；`e9 --transport ble` 的 GATT 发现撞 WinRT 瞬时抖动超时（已按 E9 给出中文建议），与纯 host 侧改动无关。串口 `doctor --serial COM7` 只读探针返回 `1 info => ok {"fw":"0.1.0","board":"esp32-wroom32e"}`。
+- **架构 S 级（2026-11-29，纯 host 侧）**：`s-handlers-probe.py` **38/38**（注册表完整性、派生集合、schema 注入、协议层解耦的源码静态断言、`format_tool_content` 纯函数、mock 下 28 个工具全量分发）；`pytest -q` **17/17**（正常与 cp1252 两种 locale）、`ruff check .` 全绿。28 工具契约、observation / history / intent 回放语义逐项保持；根 `AGENTS.md` 把踩坑铁律搬进仓库。未改固件、未重新烧录。
 - 全量 P0 回归见 `docs/regression-2026-11-28.md`。
 
 ## 后续
