@@ -26,6 +26,9 @@ from .actions import Actions, BUTTONS
 from .frame_source import FrameSource
 from .pointer import Pointer
 from .scrcpy import ScrcpySession
+from .screen_source import ScreenSource
+from .ui_hierarchy import UiHierarchy
+from .device_session import DeviceSession
 
 X = {"type": "number"}
 I = {"type": "integer"}
@@ -425,6 +428,12 @@ class Runtime:
         self.pointer: Pointer | None = None
         self.actions: Actions | None = None
         self.scrcpy: ScrcpySession | None = None
+        # L2/L3: stable-frame perception, exact UI bounds and the closed
+        # observe->act->assert loop. Not MCP tools -- the 28-tool contract is
+        # unchanged. Exposed through device_status + host.task_runner.
+        self.screen: ScreenSource | None = None
+        self.ui: UiHierarchy | None = None
+        self.device_session: DeviceSession | None = None
         # P0-2: in-memory screenshot -> action binding (no I/O, no firmware).
         self.observations = ObservationStore()
 
@@ -443,6 +452,14 @@ class Runtime:
         self.scrcpy.start()
         self.frames.attach_scrcpy(self.scrcpy)
         self.actions = Actions(self.session, self.pointer, self.frames, self.scrcpy)
+        # L2/L3 wiring. UiHierarchy is read-only (uiautomator dump + dumpsys
+        # window); mock mode uses a deterministic synthetic tree. All input
+        # still leaves as a BLE HID report through Actions.
+        self.screen = ScreenSource(self.frames, self.scrcpy)
+        self.ui = UiHierarchy(mock=self.mock)
+        self.device_session = DeviceSession(
+            self.call, self.observations, self.screen, self.ui,
+            self._link_status)
         # E8: surface drift / stale / device-change hints at startup. The adb
         # probe is read-only and off in mock mode; a failure must never prevent
         # the MCP server from serving tools.
@@ -514,6 +531,15 @@ class Runtime:
             "link": self._link_status(),
             "video": video,
             "observation": self.observations.status(),
+            "orchestration": {
+                "layers": ["L1-link-guard", "L2-stable-frame+ui-bounds",
+                           "L3-device-session", "L4-task-runner"],
+                "entry": "python -m host.task_runner --plan FILE | --goal TEXT",
+                "stableFrame": self.screen.status() if self.screen else None,
+                "session": (self.device_session.status()
+                            if self.device_session else None),
+                "inputInjection": "BLE HID only (adb/scrcpy read-only)",
+            },
             "screen": {
                 "width": C.SCREEN_W, "height": C.SCREEN_H,
                 "sourceResolution": video.get("sourceResolution"),
@@ -717,6 +743,20 @@ def _emit(obj: dict) -> None:
                 json.dumps(obj, ensure_ascii=False, separators=(",", ":")) + "\n")
 
 
+def _read_utf8_line() -> bytes:
+    """Read ONE stdio line as BYTES, then decode as UTF-8.
+
+    Mirror of `_write_utf8()`: clients always send UTF-8, but `sys.stdin`
+    decodes with the OS locale (cp1252 on Windows CI). A Chinese selector in
+    an interactive step used to arrive mojibake and silently resolve to None.
+    Never rely on the locale for the wire format.
+    """
+    buf = getattr(sys.stdin, "buffer", None)
+    if buf is not None:
+        return buf.readline()
+    return sys.stdin.readline().encode("utf-8", "replace")
+
+
 def _log(msg: str) -> None:
     _write_utf8(sys.stderr, f"[androidagent] {msg}\n")
 
@@ -729,10 +769,10 @@ async def _amain() -> None:
     loop = asyncio.get_running_loop()
     try:
         while True:
-            line = await loop.run_in_executor(None, sys.stdin.readline)
-            if not line:
+            raw = await loop.run_in_executor(None, _read_utf8_line)
+            if not raw:
                 break
-            line = line.strip()
+            line = raw.decode("utf-8", "replace").strip()
             if not line:
                 continue
             try:
