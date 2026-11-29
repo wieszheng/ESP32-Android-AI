@@ -124,6 +124,13 @@ class ScrcpySession:
         self._latest: tuple[bytes, int, int, float, float] | None = None
         self._frames = 0
         self._sequence = 0
+        # L2: a short ring of recent frame *fingerprints* (64px grey thumbnail
+        # + luma + timestamp). `latest_frame()` still returns only the newest
+        # PNG for the 28-tool contract; ScreenSource uses this history to
+        # decide whether the UI has stopped animating. Kept tiny on purpose:
+        # 8 x 64x64 bytes = 32 KiB, never full-size PNGs.
+        self._fp_history: list[tuple[bytes, float, float, int]] = []
+        self._fp_seq = 0
         # E8: remember the *original* decoder resolution. `_accept` resizes
         # non-matching frames so taps still have a usable image, but a silently
         # stretched frame would hide a device/resolution change. Expose both
@@ -316,14 +323,26 @@ class ScrcpySession:
             out = io.BytesIO()
             im.save(out, format="PNG")
             luma = self._mean_luma(im)
+            fp = self._fingerprint(im)
             with self._lock:
                 self._source_resolution = raw_size
                 self._resolution_mismatch = mismatch
                 self._latest = (out.getvalue(), im.width, im.height,
                                 luma, time.time())
                 self._frames += 1
+                self._fp_seq += 1
+                self._fp_history.append((fp, luma, time.time(), self._fp_seq))
+                if len(self._fp_history) > C.STABLE_FRAME_COUNT * 4:
+                    self._fp_history.pop(0)
         except Exception:
             pass  # a corrupt frame must never kill the reader thread
+
+    @staticmethod
+    def _fingerprint(im: Image.Image) -> bytes:
+        """Deterministic 64px grey thumbnail used for frame differencing."""
+        g = im.convert("L")
+        g.thumbnail((64, 64))
+        return g.tobytes()
 
     @staticmethod
     def _mean_luma(im: Image.Image) -> float:
@@ -343,6 +362,49 @@ class ScrcpySession:
         if cur is None or time.time() - cur[4] > max_age:
             return None
         return cur[0], cur[1], cur[2], cur[3]
+
+    def frame_history(self, n: int | None = None) -> list[dict]:
+        """L2: recent frame fingerprints for stability detection.
+
+        Returns a copy so callers never race the decoder thread. Each entry is
+        ``{"fingerprint": bytes, "luma": float, "at": float, "seq": int}``.
+        """
+        if n is None:
+            n = C.STABLE_FRAME_COUNT * 4
+        with self._lock:
+            hist = list(self._fp_history[-n:])
+        if not hist and self.mock:
+            # Offline determinism: a synthetic, perfectly still UI. Real
+            # hardware always has decoder frames (or none -> genuine timeout).
+            fp = bytes([128]) * (64 * 64)
+            now = time.time()
+            hist = [(fp, 128.0, now, i + 1)
+                    for i in range(C.STABLE_FRAME_COUNT)]
+        return [{"fingerprint": fp, "luma": luma, "at": at, "seq": seq}
+                for fp, luma, at, seq in hist]
+
+    def clear_history(self) -> None:
+        """L2: invalidate the pre-action steady window after an input."""
+        with self._lock:
+            self._fp_history.clear()
+
+    def record_frame(self, png: bytes, width: int, height: int,
+                     luma: float) -> None:
+        """L2 test hook / fallback-source injection.
+
+        Lets a mock or a `screencap` fallback feed the same history the H.264
+        decoder uses, so ScreenSource behaves identically offline.
+        """
+        try:
+            im = Image.open(io.BytesIO(png)).convert("RGB")
+            with self._lock:
+                self._fp_seq += 1
+                self._fp_history.append(
+                    (self._fingerprint(im), luma, time.time(), self._fp_seq))
+                if len(self._fp_history) > C.STABLE_FRAME_COUNT * 4:
+                    self._fp_history.pop(0)
+        except Exception:
+            pass
 
     def set_clipboard(self, text: str) -> dict:
         """Write Unicode text to the phone clipboard. NEVER injects input."""
