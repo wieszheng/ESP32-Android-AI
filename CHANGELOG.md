@@ -10,6 +10,15 @@ Version numbers track `host/config.py::SERVER_VERSION` / `pyproject.toml`.
 
 ### Added
 
+- **MCP client integration acceptance (2026-11-29)**: `scripts/mcp-client-smoke.py`
+  launches `python -m host` as a real subprocess from an `mcpServers` config
+  entry and drives the full MCP stdio handshake (initialize -> initialized ->
+  tools/list -> tools/call) over UTF-8 byte pipes with JSON-RPC id matching.
+  `androidagent` registered in `~/.workbuddy/mcp.json`. Offline 24/24,
+  real-device `--live-loop` 21/21 (ble + adb). Two MCP-entry gaps found:
+  stable-frame evidence is not exposed by `screenshot`, and the first
+  screenshot during scrcpy warm-up always falls back to `screencap`.
+  No firmware change, no 28-tool contract change, adb still read-only.
 - **L1-L4 orchestration architecture (2026-11-29, host-side only, zero
   firmware / zero 28-tool contract change)**: born from the first real-device
   task "打开抖音搜索漂白", where the BLE link, calibration (2.86 px), 28 tools,

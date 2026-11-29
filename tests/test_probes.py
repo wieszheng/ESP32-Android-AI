@@ -37,6 +37,7 @@ JOBS: list[tuple[str, tuple[str, ...]]] = [
     ("s-handlers", ("scripts/s-handlers-probe.py",)),
     ("d-platform", ("scripts/d-platform-probe.py",)),
     ("l1l4-architecture", ("scripts/l1l4-probe.py",)),
+    ("mcp-client", ("scripts/mcp-client-smoke.py",)),
     ("cli-vectors", ("-m", "host.cli_client", "--vectors",
                      "docs/upstream-cli-vectors.json")),
     ("setup-tools", ("scripts/setup-tools.py", "--offline", "--json")),

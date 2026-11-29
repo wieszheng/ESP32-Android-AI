@@ -157,7 +157,29 @@ python scripts/doctor.py --offline --json      # CI 本地自检
 
 ## P1 已实现（纯 Python host 运行时）
 
-`python -m host` 启动 MCP server over stdio，暴露 **28 个工具（14 设备 + 14 本地）**，契约见 `docs/daemon-protocol.md`、Agent 策略见 `docs/agent-rules.md`。
+`python -m host` 启动 MCP server over stdio，暴露 **28 个工具（14 设备 + 14 本地）**，契约见 `docs/daemon-protocol.md`、Agent 策略见 `docs/agent-rules.md`。**这是唯一对外入口，脑在外部 MCP Agent**；host 只提供「眼 + 手 + 稳定执行面」。
+
+**接入 MCP client**：在 `~/.workbuddy/mcp.json` 注册（写好后需在连接器管理页点「Trust」才会激活）：
+
+```json
+{
+  "mcpServers": {
+    "androidagent": {
+      "command": "python",
+      "args": ["-m", "host"],
+      "cwd": "<项目根目录绝对路径>"
+    }
+  }
+}
+```
+
+默认走 `ble` 加密通道（可用环境变量 `ANDROID_AGENT_TRANSPORT=mock|plain|ble` 切换）。接入验收用真·MCP client 走完整 stdio 握手，不是 in-process RPC：
+
+```bash
+python scripts/mcp-client-smoke.py --transport mock                    # 24/24 离线
+python scripts/mcp-client-smoke.py --config ~/.workbuddy/mcp.json --transport ble --live-loop
+```
+
 
 - **链路**：`ble`（默认，`...0010` 加密 CLI，首次 PAIR 后 K 落盘、重连只 HELLO）/ `plain`（`...0000` 明文调试）/ `mock`（离线）。
 - **眼睛**：`scrcpy-server v3.3.1` 以 `raw_stream=true` 输出裸 Annex-B H.264，`ffmpeg` 解码后只保留最新帧；`screenshot` 优先读内存里的帧（实测 ~0 ms），无新鲜帧或分辨率不符才回退 `adb exec-out screencap -p`（实测 539–2422 ms）。`max_size=0` 保持 1080×2376 物理像素，与标定坐标严格对齐。`video_status` 报告流水线健康度。

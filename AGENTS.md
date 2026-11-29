@@ -62,6 +62,7 @@ python scripts/p0-status-probe.py                # 40/40
 python scripts/s-handlers-probe.py               # 38/38
 python scripts/d-platform-probe.py               # 42/42（三平台路径 / 提示守卫）
 python scripts/l1l4-probe.py                     # 45/45（L1-L4 架构守卫，含 mock 端到端）
+python scripts/mcp-client-smoke.py               # 24/24（真·MCP client stdio 握手，非 in-process）
 python scripts/e9-hogp-check.py --offline        # 11/11
 python scripts/g-stroke-smoke.py --transport mock # 25/25
 python -m host.cli_client --vectors docs/upstream-cli-vectors.json  # 20/20
@@ -251,6 +252,30 @@ Windows runner 的 cp1252 是**故意保留**的 hostile-locale 回归环境，�
 首次真机的 `open-douyin` 仍未在真机复测（任务被终止），下次务必先
 `uiautomator dump` 拿 bounds，别再看图猜坐标。
 
+### 接入边界（2026-11-29 MCP 接入验收）
+
+- **`python -m host`（`androidagent` console script）是唯一对外入口**：MCP
+  JSON-RPC 2.0 over stdio，28 工具。脑在**外部 MCP Agent**，按
+  `docs/agent-rules.md` 的 `screenshot → 决策 → 动作 → screenshot` 循环走；
+  GLM / UI 树 / 规则只是 client 侧的实现选择，host 不内置模型。
+- `python -m host.task_runner` 是 **in-process 旁路**，自己 new 一个
+  `Runtime`、绕开 `MCPServer` 与 stdio，不是 MCP 入口。§14 的「默认不做」
+  指它会改变「脑在外部」的定位；现已实现，是否回正待拍板。
+- `scripts/mcp-client-smoke.py` 从 `mcpServers` 配置拉起 server 子进程做
+  真·握手（`initialize` → `notifications/initialized` → `tools/list` →
+  `tools/call`），UTF-8 字节管道、按 JSON-RPC id 匹配。离线 24/24、真机
+  `--live-loop` 21/21。其余 probe 都是 in-process 或手搓 `tools/call`，
+  **不能代替接入验收**。
+- 实测的两个 MCP 入口缺口（待修，均非接入故障）：① `_h_screenshot` 走
+  `Actions.screenshot()`，`ScreenSource.capture_stable()` 的稳态证据**没有
+  暴露到 MCP 返回**；② scrcpy 解码器冷启动期间首个 `screenshot` 必然回退
+  `screencap`（当时 `video_status` 为 `ready=false, frames=0`），外部 Agent
+  一上来就截图会拿到 539–2422 ms 的兜底帧。
+- 真机**连续冷启动**会撞 Windows HOGP takeover（`link worker ready failed:
+  TimeoutError`，需系统蓝牙「忘记 ESP32 Agent 948C」再等重广播）。属
+  系统级 BTHPORT 缓存，**不是接入或 host 代码缺陷**；验收脚本失败时会把
+  server stderr 完整打到 `[NOTE]`，别误判成协议问题。
+
 ## 13. 仓库 / 发布
 
 - remote `origin` = `https://github.com/wieszheng/ESP32-Android-AI.git`
@@ -270,7 +295,8 @@ Windows runner 的 cp1252 是**故意保留**的 hostile-locale 回归环境，�
   `--dual-drop` 人工配合段；P0-7 完整 verdict。
 - A 级（未拍板）：三个 `Protocol` + `DeviceSession` 统一状态、拆 `Actions`、
   统一坐标域。B 级（产品决策）：Web 工作台（原生静态 JS + SSE，不引 Node）、
-  `TaskRunner`（会改变「脑在外部 Agent」的定位，**默认不做**）。
+  `TaskRunner`（已在 §12b 实现，但它把脑搬进 host；**是否回正到
+  「脑在外部 MCP Agent」待拍板**，见 §12b「接入边界」）。
 - D-2（未拍板）：`setup-tools.py` 是否自动装 ffmpeg（建议只给 `brew install` /
   包管理器指引，不替用户装系统包）、18 MiB `tools/p0-captures/` 移出主仓、
   预编译固件 `.bin` + 烧录说明、`docs/platform-support.md`。
